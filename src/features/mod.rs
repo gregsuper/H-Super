@@ -1,0 +1,15 @@
+pub mod charge_limit;
+pub mod clipboard;
+pub mod cooling;
+pub mod devices;
+pub mod display;
+pub mod drivers;
+pub mod fn_lock;
+pub mod gpu_mux;
+pub mod gpu_oc;
+pub mod hotkeys;
+pub mod keep_awake;
+pub mod keyboard_light;
+pub mod performance_mode;
+pub mod schedule;
+pub mod touchpad;

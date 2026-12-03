@@ -1,0 +1,179 @@
+use crate::native::registry;
+use std::os::windows::process::CommandExt;
+use std::sync::Mutex;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const TASK_NAME: &str = "HSuper";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+static CACHED_ENABLED: Mutex<Option<bool>> = Mutex::new(None);
+
+pub fn is_enabled() -> bool {
+    if let Some(v) = *CACHED_ENABLED.lock().unwrap() {
+        return v;
+    }
+    let out = std::process::Command::new("schtasks.exe")
+        .args(["/Query", "/TN", TASK_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let enabled = if let Ok(res) = out {
+        if res.status.success() {
+            true
+        } else {
+            registry::read_hkcu_string(RUN_KEY, TASK_NAME).is_some()
+        }
+    } else {
+        registry::read_hkcu_string(RUN_KEY, TASK_NAME).is_some()
+    };
+    *CACHED_ENABLED.lock().unwrap() = Some(enabled);
+    enabled
+}
+
+pub(crate) fn build_task_xml(exe_str: &str) -> String {
+    let xml_escaped = exe_str
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{xml_escaped}</Command>
+      <Arguments>--tray</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#
+    )
+}
+
+pub fn set_enabled(enabled: bool) -> Result<(), String> {
+    if !enabled {
+        let _ = std::process::Command::new("schtasks.exe")
+            .args(["/Delete", "/TN", TASK_NAME, "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let _ = registry::write_hkcu_string(RUN_KEY, TASK_NAME, None);
+        *CACHED_ENABLED.lock().unwrap() = Some(false);
+        return Ok(());
+    }
+    let installed = crate::maintenance::installer::installed_exe();
+    let exe = if installed.exists() {
+        installed
+    } else {
+        std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?
+    };
+    let exe_str = exe.to_string_lossy();
+    let xml = build_task_xml(&exe_str);
+
+    let tmp_xml = std::env::temp_dir().join("HSuperTask.xml");
+    let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
+    for u in xml.encode_utf16() {
+        utf16_bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    let created_via_xml = if std::fs::write(&tmp_xml, &utf16_bytes).is_ok() {
+        let out = std::process::Command::new("schtasks.exe")
+            .args([
+                "/Create",
+                "/TN",
+                TASK_NAME,
+                "/XML",
+                &tmp_xml.to_string_lossy(),
+                "/F",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let _ = std::fs::remove_file(&tmp_xml);
+        out.is_ok_and(|o| o.status.success())
+    } else {
+        false
+    };
+
+    if created_via_xml {
+        let _ = registry::write_hkcu_string(RUN_KEY, TASK_NAME, None);
+        *CACHED_ENABLED.lock().unwrap() = Some(true);
+        return Ok(());
+    }
+
+    let res = std::process::Command::new("schtasks.exe")
+        .args([
+            "/Create",
+            "/TN",
+            TASK_NAME,
+            "/TR",
+            &format!("\"{exe_str}\" --tray"),
+            "/SC",
+            "ONLOGON",
+            "/RL",
+            "HIGHEST",
+            "/F",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    if let Ok(out) = res {
+        if out.status.success() {
+            let _ = registry::write_hkcu_string(RUN_KEY, TASK_NAME, None);
+            *CACHED_ENABLED.lock().unwrap() = Some(true);
+            return Ok(());
+        }
+    }
+    // Fallback to HKCU Run when non-admin or schtasks unavailable
+    let r = registry::write_hkcu_string(RUN_KEY, TASK_NAME, Some(&format!("\"{exe_str}\" --tray")));
+    if r.is_ok() {
+        *CACHED_ENABLED.lock().unwrap() = Some(true);
+    }
+    r
+}
+
+/// Runs the elevated logon task immediately (no UAC prompt). Returns true if started.
+pub fn try_run_task() -> bool {
+    std::process::Command::new("schtasks.exe")
+        .args(["/Run", "/TN", TASK_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_xml_escapes_path_and_sets_tray_and_battery_flags() {
+        let xml = build_task_xml(r#"C:\Program Files\H & "Super"\HSuper.exe"#);
+        assert!(xml.contains(r"<Command>C:\Program Files\H &amp; &quot;Super&quot;\HSuper.exe</Command>"));
+        assert!(xml.contains("<Arguments>--tray</Arguments>"));
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+    }
+}

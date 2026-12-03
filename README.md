@@ -1,0 +1,152 @@
+<div align="center">
+
+<img src="docs/images/icon.png" width="96" alt="H-Super icon">
+
+# H-Super
+
+**A tiny, fast alternative to HONOR & HUAWEI PC Manager.**<br>
+One ~2.7 MB exe in English, Russian, and Simplified Chinese. No background services, no telemetry, no ads, ~0.2 MB working set in the tray.
+
+[![License: GPL v3](https://img.shields.io/badge/license-GPL%20v3-0b7a6b?style=flat-square)](LICENSE)
+![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=flat-square)
+![Rust](https://img.shields.io/badge/Rust-Pure%20Native-dea584?style=flat-square)
+
+**[Download the latest release](https://github.com/gregsuper/H-Super/releases/latest)**
+
+<img src="docs/images/preview.png" width="820" alt="The H-Super main window">
+
+</div>
+
+> [!NOTE]
+> Unofficial open-source tool for HONOR & HUAWEI laptops. Not made, endorsed, or supported by HONOR or HUAWEI. HONOR, HUAWEI, MagicBook, and MateBook are trademarks of their respective owners, used here only to describe compatibility. Use at your own risk.
+
+## At a glance
+
+- **Tiny and quiet:** one ~2.7 MB native Rust executable (`HSuper.exe`). Uses a persistent WMI session, backs off sensor polling when idle, runs in Windows 11 Efficiency Mode (EcoQoS) in the tray, and trims its working set to ~0.2 MB.
+- **Broad laptop support (2019–2026):** works across modern **HONOR MagicBook** (including Core Ultra + RTX dGPU models with Hunter mode & GPU MUX) and older **HONOR / HUAWEI MateBook** platforms (`HBB-WX9`, Huawei PC Manager WMI/OSD events, HID PnP touchpad fallback, EC-only keyboard backlight auto-detection).
+- **Private:** no telemetry, no accounts, no ads, no silent auto-updater. Network requests happen only when you check for driver updates or enable the optional weekly GitHub release check.
+- **Speaks your language:** English, Russian (`ru`), and Simplified Chinese (`zh`), following Windows or your choice in Settings.
+- **Self-healing:** detects missing admin rights or missing OEM WMI driver (`HnOsd`/`HwOsd`), re-applies BIOS/EC settings after sleep/hibernate resume, logs panics and shutdowns, and adapts UI controls to your laptop's actual BIOS capabilities.
+- **Tested:** 77 automated unit tests (covering BIOS encoding, fan curves, NVAPI/NVML/battery/Wi-Fi ABI layouts, OEM service & download safety filters, diagnostics privacy, i18n key parity, and semver update checks) plus a built-in `--self-test` mode.
+
+## Why
+
+HONOR and HUAWEI PC Manager wrap a handful of useful hardware switches in multiple always-running background services, scheduled tasks, overlays, and promotional modules. **H-Super** keeps the hardware controls and drops the rest. It talks directly to the laptop's BIOS (`OemWMIMethod` / `OemWMIEvent`), battery IOCTLs, Goodix HID touchpad, Intel/NVIDIA display & GPU APIs, and Windows networking (`GetIfTable2`) — without .NET, Electron, or WebView2.
+
+## Features
+
+**Battery & Power**
+- Hardware EC charge limit presets: **Home** (40–70%), **Office** (70–90%), **Travel** (95–100%), or **Off** (0–100%).
+- **Charge to 100% once** for a trip: automatically restores your chosen charge limit once full or unplugged.
+- Live battery wattage, wear/health vs design capacity, cycle count, charge ETA to the active limit, charger wattage detection, and one-click native Windows battery report.
+- Performance modes: **Balanced**, **Performance**, and **Hunter** (automatically hidden on models without dGPU/Hunter support), with clear status hints when unavailable (on battery, <20%, or charger <90 W).
+
+**Graphics & Cooling** *(on supported models)*
+- **GPU MUX** switching (Hybrid / Discrete) with reboot prompt.
+- Live **NVIDIA NVML** GPU power (W) and clock (MHz) readout.
+- **NVAPI** controls: Core / Memory clock offsets, global FPS limit, and NVIDIA power management mode.
+- **Custom CPU & GPU fan curves** with built-in safe presets and monotonic validation, **Full-speed cooling**, and **Fan dust cleaning** (auto-dimmed when unsupported by BIOS).
+
+**Display**
+- Refresh rate selector (e.g. 165 / 120 / 100 / 75 / 60 Hz) and **Auto** mode (fastest on AC, 60 Hz on battery).
+- Color profiles & white balance via Intel `ControlLib.dll` (automatically dimmed when running on a discrete GPU or when `ControlLib.dll` is absent).
+
+**Keyboard, Touchpad & Hotkeys**
+- Keyboard backlight levels (**Off**, **Dim**, **Bright**, **Auto**), idle timeout, and night schedule. Automatically falls back to legacy Huawei `\GLIV`/`\SLIV` (`02 06`/`02 07`) and detects EC-only hardware `F3` models (`HBB-WX9`), dimming software controls and hiding unused tiles.
+- **Fn lock** (standard F-keys vs media keys) and custom actions for **F10**, **F11**, and **F12** (with legacy model detection and auto-unlock on live WMI events).
+- **F7** system-wide microphone mute + LED, **F8** camera privacy switch (even during active calls), **F9** native Wi-Fi toggle, **Fn+R** refresh rate cycle, and **Win-key lock** OSD.
+- **Touchpad**: BIOS toggle with automatic locale-independent HID PnP fallback (`HID_DEVICE_UP:000D_U:0005`), vibration strength, press sensitivity, left-edge brightness / right-edge volume swipes, and knuckle double-tap screenshot.
+
+**System, Appearance & Maintenance**
+- **Appearance**: **System**, **Light**, and **Dark** themes with **Mica**, **Acrylic**, or **None** (solid) window backdrop — reflected across the main window, setup wizard, clipboard sidebar, and Direct2D OSD.
+- **Two tray menu styles & customization**: Switch between the modern **WinUI** tray menu and the **Classic Win32** context menu, and toggle individual tray items on/off to keep only what you use.
+- **Keep Awake** timer (30 min to 4 hours or indefinite, optional screen-on and Remote lid-closed mode).
+- **Custom Clipboard History Sidebar (`Ctrl+Alt+V`)**: Built-in slide-out Direct2D sidebar for both **text and images** (native DIB thumbnail decoding, deduplication, bounded 16 MB image cache, one-click restore, and Acrylic/Mica backdrop).
+- **Drivers**: check official HONOR/HUAWEI driver & BIOS catalogs and back up installed third-party drivers.
+- **Settings & Maintenance**: export/import settings backup, one-click **Copy diagnostics** (no serial numbers), weekly GitHub release check, and clean uninstaller.
+
+## Popups
+
+<div align="center">
+<img src="docs/images/popups.png" width="760" alt="H-Super Direct2D OSD popups in dark and light mode">
+</div>
+
+H-Super renders hardware-accelerated **Direct2D + DirectWrite** click-through OSD popups that match Windows 11's look and feel in both light and dark themes. They appear only when helpful: hardware keys and gestures (F7 mic, F8 camera, F9 Wi-Fi, Fn+Space backlight, touchpad toggle, Win-key lock, knuckle screenshot), power mode changes (including switch-failed warnings), magnetic camera attach/detach, and USB-C PD / video-out / under-powered charger warnings.
+
+## Install
+
+Requires Windows 10 or Windows 11 (x64) on an HONOR MagicBook or HUAWEI MateBook with the manufacturer's ACPI/WMI hotkey driver (`HnOsd` or `HwOsd`) installed.
+
+1. Download **`HSuper.exe`** from [GitHub Releases](https://github.com/gregsuper/H-Super/releases/latest) and run it.
+2. Keep **Start with Windows** and **Apply recommended settings** enabled, click **Install**, and accept the UAC prompt.
+
+H-Super installs to `C:\Program Files\HSuper\HSuper.exe`, creates a Start Menu shortcut and elevated Task Scheduler entry (so it launches in the tray at sign-in without UAC prompts), and disables conflicting HONOR/HUAWEI PC Manager and OEM OSD services/tasks.
+
+> **Note on HONOR Connect / Huawei Share:** Because installation disables PC Manager background services (`MBAMainService`, `HwPCCoreService`, `OSDServer`, etc.) so they do not override hotkeys and OSD, ecosystem features such as Honor Connect, Huawei Share, or Multi-Screen Collaboration will be inactive while H-Super is installed. Uninstalling H-Super re-enables the recorded OEM services (some models may require reinstalling PC Manager).
+
+- **To update:** download a newer `HSuper.exe`, run it, and click **Update** — all settings are preserved.
+- **To uninstall:** open **H-Super -> Settings -> Uninstall** or Windows **Settings -> Apps -> H-Super**. You can optionally keep your settings or reset the charge limit to 100%; OEM services disabled during installation are re-enabled automatically.
+
+For scripts and automation (exit code `0` on success):
+
+```powershell
+# Install (start_with_windows=1, recommended=1)
+.\HSuper.exe --install 1,1
+
+# Uninstall (keep_settings=0, reset_charge_limit=0)
+& "C:\Program Files\HSuper\HSuper.exe" --uninstall 0,0
+```
+
+> **About Windows SmartScreen:** `HSuper.exe` is intentionally not code-signed with a paid commercial certificate. Windows may show *"Windows protected your PC"* on first run — click **More info -> Run anyway**. Every official release is built transparently on GitHub Actions with a published `SHA256SUMS.txt`, or you can build it yourself from source below.
+
+## Privacy
+
+- **Zero telemetry, zero accounts, zero ads, zero silent self-updater.**
+- **Drivers page:** queries the manufacturer's official update catalog with your laptop model, BIOS/driver versions, Windows version, and display language — never your serial number or personal data.
+- **Update check:** **Tell me about new versions** is enabled by default and queries `https://api.github.com/repos/gregsuper/H-Super/releases/latest` at most once per week, comparing the tag locally. You can turn it off anytime in **Settings**; it never downloads or executes anything automatically.
+- **Diagnostics:** **Settings -> Copy diagnostics** copies hardware/log details to your clipboard locally — nothing is ever sent over the network.
+- H-Super bundles no proprietary HONOR or HUAWEI binaries.
+
+## Tested Laptops
+
+| Model | Specs / BIOS | Verified Capabilities |
+| --- | --- | --- |
+| **HONOR MagicBook Pro 16** (`DRB-P`) | Core Ultra 9 285H + RTX 5070 Laptop GPU, BIOS `3.04` | Charge limit, Balanced / Performance / Hunter, GPU MUX, NVML & NVAPI, WMI keyboard backlight (`06_13`), 165 Hz display, OSD, Wi-Fi, Fn hotkeys |
+| **HONOR MagicBook Pro 2020/2022** (`HBB-WX9`) | Core i5-10210U + MX350, BIOS `1.32` (Huawei PC Manager platform) | Charge limit, Balanced / Performance, Huawei OSD events (`0x289` Wi-Fi, `0x28C/0x28D` Win-lock, `0x293/0x294/0x296/0x2C2` USB-C, `0x2BC/0x2BD` camera, `0x2C0` Fn+R), HID PnP touchpad fallback, EC-only keyboard backlight auto-detected |
+
+Have another HONOR MagicBook or HUAWEI MateBook model? Compatibility reports and new WMI event codes are welcome via [Issues](https://github.com/gregsuper/H-Super/issues).
+
+## Build
+
+Requires Windows 10/11 (x64), stable Rust (`x86_64-pc-windows-msvc`), and Visual Studio C++ Build Tools.
+
+```powershell
+cargo test
+cargo build --release
+.\target\release\HSuper.exe --self-test
+```
+
+The release binary is written to `target\release\HSuper.exe`. `--self-test` verifies WMI, specs/vendor, battery, built-in display, i18n tables, Direct2D + OSD masks, state snapshot JSON, native Wi-Fi detection, and trimmed process memory without modifying any settings.
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [User Guide](docs/GUIDE.md) | Pages overview, popups, install/update/uninstall, recommended settings, privacy, FAQ |
+| [Architecture](docs/ARCHITECTURE.md) | Crate layout, single-exe CLI modes, persistent WMI worker, EcoQoS, UI & startup |
+| [Hardware Reference](docs/HARDWARE.md) | ACPI-WMI BIOS commands, event codes, Goodix HID touchpad, registry, display, NVML/NVAPI, battery IOCTLs |
+| [Hardware Test Checklist](docs/HARDWARE_TEST.md) | Step-by-step verification checklist for testing on real laptops |
+| [Accessibility](docs/ACCESSIBILITY.md) | Keyboard navigation, UI Automation, DPI scaling, known gaps, and plans |
+| [Changelog](CHANGELOG.md) | Version history and release notes |
+| [Contributing](.github/CONTRIBUTING.md) · [Security](.github/SECURITY.md) · [Support](.github/SUPPORT.md) | How to contribute, report vulnerabilities, or get help |
+
+## Acknowledgments
+
+**H-Super** is a clean-room rewrite in pure Rust expanded for the broader HONOR & HUAWEI laptop lineup, inspired by two great GPL-3.0 open-source projects:
+
+- **[hrach-gevorgyan/art14-helper](https://github.com/hrach-gevorgyan/art14-helper)** — for the original HONOR MagicBook ACPI-WMI / Goodix HID research, charge presets, hotkey ideas, and Fluent UI layout inspiration.
+- **[seerge/g-helper](https://github.com/seerge/g-helper)** — for pioneering the lightweight single-exe replacement philosophy for OEM laptop control centers (and inspiring the name **H-Super**).
+
+## License
+
+Free software under the [GNU General Public License v3.0](LICENSE): use, study, change, and share it; any version you distribute stays free with its source. Comes with no warranty. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for crate licenses.

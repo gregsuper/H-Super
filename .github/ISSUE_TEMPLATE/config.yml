@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Support & FAQ
+    url: https://github.com/gregsuper/H-Super/blob/main/.github/SUPPORT.md
+    about: Troubleshooting tips and how to collect diagnostics before opening an issue.

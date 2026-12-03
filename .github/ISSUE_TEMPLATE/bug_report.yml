@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a bug or hardware compatibility issue in H-Super
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please include the output from **Settings -> Copy diagnostics** if possible (it contains no serial numbers or personal data).
+
+  - type: input
+    id: model
+    attributes:
+      label: Laptop model & BIOS version
+      placeholder: "e.g. HONOR MagicBook Pro 16 (DRB-P, BIOS 3.04) or HBB-WX9 (BIOS 1.32)"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: H-Super version
+      placeholder: "e.g. 1.0.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and steps to reproduce it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics / Log excerpt
+      description: Paste the output of Settings -> Copy diagnostics or the tail of HSuper.log.
+      render: text

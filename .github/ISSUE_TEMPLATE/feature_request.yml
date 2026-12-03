@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest a new feature or laptop model support for H-Super
+labels: ["enhancement"]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Laptop model
+      placeholder: "e.g. HONOR MagicBook Pro 2025 / HUAWEI MateBook X Pro"
+    validations:
+      required: false
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like H-Super to do?
+      description: Describe the feature, hotkey, or hardware capability you want supported.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Mention whether the feature exists in HONOR / HUAWEI PC Manager on your model.
