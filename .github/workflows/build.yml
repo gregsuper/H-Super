@@ -27,7 +27,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run unit tests
-        run: cargo test --verbose
+        run: cargo test --verbose --locked
 
       - name: Build release binary
         run: cargo build --release --locked
@@ -49,10 +49,45 @@ jobs:
             dist/HSuper.exe
             dist/SHA256SUMS.txt
 
+      - name: Extract release notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $lines = Get-Content CHANGELOG.md
+          $inSection = $false
+          $body = @()
+          foreach ($line in $lines) {
+            if ($line -match "^## \[$([regex]::Escape($ver))\]") {
+              $inSection = $true
+              continue
+            }
+            if ($inSection -and $line -match '^## \[') {
+              break
+            }
+            if ($inSection) {
+              $body += $line
+            }
+          }
+          $hash = (Get-FileHash dist\HSuper.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $notes = @()
+          if ($body.Count -gt 0) {
+            $notes += ($body -join "`n").Trim()
+            $notes += ""
+          }
+          $notes += "---"
+          $notes += "**SHA-256 (`HSuper.exe`):** ``$hash``"
+          $notes += ""
+          $notes += "> **Note:** `HSuper.exe` is built openly on GitHub Actions without a paid commercial code-signing certificate. If Windows SmartScreen appears on first launch, click **More info -> Run anyway**."
+          ($notes -join "`n") | Out-File -FilePath dist\RELEASE_NOTES.md -Encoding utf8
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: "H-Super ${{ github.ref_name }}"
+          body_path: dist/RELEASE_NOTES.md
           generate_release_notes: true
           files: |
             dist/HSuper.exe

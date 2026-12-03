@@ -73,6 +73,14 @@ HONOR and HUAWEI PC Manager wrap a handful of useful hardware switches in multip
 
 H-Super renders hardware-accelerated **Direct2D + DirectWrite** click-through OSD popups that match Windows 11's look and feel in both light and dark themes. They appear only when helpful: hardware keys and gestures (F7 mic, F8 camera, F9 Wi-Fi, Fn+Space backlight, touchpad toggle, Win-key lock, knuckle screenshot), power mode changes (including switch-failed warnings), magnetic camera attach/detach, and USB-C PD / video-out / under-powered charger warnings.
 
+## Tray menu
+
+<div align="center">
+<img src="docs/images/tray.png" width="820" alt="H-Super tray menu customization and styles">
+</div>
+
+Switch between the modern **WinUI** tray menu and the **Classic Win32** context menu, and toggle individual items in **Settings -> Tray menu** to keep only the quick controls you actually use.
+
 ## Install
 
 Requires Windows 10 or Windows 11 (x64) on an HONOR MagicBook or HUAWEI MateBook with the manufacturer's ACPI/WMI hotkey driver (`HnOsd` or `HwOsd`) installed.

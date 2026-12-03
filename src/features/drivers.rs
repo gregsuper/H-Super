@@ -100,9 +100,10 @@ fn winhttp_get_bytes(url: &str) -> Result<Vec<u8>, String> {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
-        WinHttpQueryDataAvailable, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-        URL_COMPONENTS, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE,
-        WINHTTP_OPEN_REQUEST_FLAGS,
+        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+        WinHttpSendRequest, URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE,
     };
 
     let wurl = HSTRING::from(url);
@@ -127,8 +128,8 @@ fn winhttp_get_bytes(url: &str) -> Result<Vec<u8>, String> {
 
     unsafe {
         let session = WinHttpOpen(
-            PCWSTR::null(),
-            WINHTTP_ACCESS_TYPE_NO_PROXY,
+            windows::core::w!("H-Super"),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
             0,
@@ -172,6 +173,25 @@ fn winhttp_get_bytes(url: &str) -> Result<Vec<u8>, String> {
             let _ = WinHttpCloseHandle(conn);
             let _ = WinHttpCloseHandle(session);
             return Err("WinHTTP request failed".into());
+        }
+
+        let mut status_code = 0u32;
+        let mut status_len = std::mem::size_of::<u32>() as u32;
+        if WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status_code as *mut u32 as *mut _),
+            &mut status_len,
+            std::ptr::null_mut(),
+        )
+        .is_ok()
+            && !(200..300).contains(&status_code)
+        {
+            let _ = WinHttpCloseHandle(req);
+            let _ = WinHttpCloseHandle(conn);
+            let _ = WinHttpCloseHandle(session);
+            return Err(format!("HTTP {status_code}"));
         }
 
         let mut data = Vec::new();
