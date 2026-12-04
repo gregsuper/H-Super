@@ -293,6 +293,7 @@ impl Application for HSuperApp {
         APP_SENDER.with(|s| *s.borrow_mut() = Some(ctx.sender()));
         let icon_path = ensure_tray_icon_file();
         let logo_path = ensure_app_logo_file(&icon_path);
+        win32::opt_out_thread_efficiency_mode(false);
         init_win32_event_bridge();
         apply_startup_defaults();
 

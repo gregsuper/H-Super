@@ -16,6 +16,7 @@ use native::{hardening, win32};
 fn main() {
     let elevated = win32::is_elevated();
     let _ = hardening::apply(elevated);
+    win32::ensure_normal_priority();
     let args: Vec<String> = std::env::args().skip(1).collect();
     logger::init(elevated, &args);
     std::panic::set_hook(Box::new(|info| {

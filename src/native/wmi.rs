@@ -205,6 +205,7 @@ fn oem_wmi_sender() -> &'static std::sync::Mutex<std::sync::mpsc::Sender<WmiReq>
     WORKER.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<WmiReq>();
         std::thread::spawn(move || {
+            crate::native::win32::opt_out_thread_efficiency_mode(true);
             let _com = ComGuard::init_mta();
             let mut session: Option<OemWmiSession> = None;
             while let Ok((input, reply_tx)) = rx.recv() {
@@ -255,6 +256,7 @@ where
     F: Fn(u32) + Send + 'static,
 {
     std::thread::spawn(move || {
+        crate::native::win32::opt_out_thread_efficiency_mode(true);
         let _com = match ComGuard::init_mta() {
             Ok(c) => c,
             Err(e) => {

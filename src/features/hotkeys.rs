@@ -125,7 +125,7 @@ where
     wmi::watch_oem_wmi_events(move |code| {
         match code {
             PRESS_MIC if should_handle(PRESS_MIC, 80) => {
-                if let Ok(muted) = devices::toggle_mic_mute() {
+                if let Ok(muted) = win32::toggle_default_mic_mute() {
                     if muted {
                         osd_window::post_popup(
                             PopupIcon::MicrophoneOff,
@@ -141,6 +141,9 @@ where
                             None,
                         );
                     }
+                    std::thread::spawn(move || {
+                        let _ = devices::set_mic_led(muted);
+                    });
                 }
                 cb();
             }

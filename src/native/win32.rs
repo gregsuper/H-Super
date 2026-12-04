@@ -1385,6 +1385,41 @@ pub fn set_efficiency_mode(eco: bool) {
     }
 }
 
+/// Ensures the process runs at `NORMAL_PRIORITY_CLASS` (e.g. overriding Task Scheduler's default Below Normal).
+pub fn ensure_normal_priority() {
+    use windows::Win32::System::Threading::{SetPriorityClass, NORMAL_PRIORITY_CLASS};
+    unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+    }
+}
+
+/// Opts the current latency-sensitive thread (UI/OSD, hotkey WMI listener, WMI worker) out of
+/// process-wide EcoQoS so hotkeys and OSD stay instant even at 80-90% CPU load.
+pub fn opt_out_thread_efficiency_mode(above_normal: bool) {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadInformation, SetThreadPriority, ThreadPowerThrottling,
+        THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    unsafe {
+        let thread = GetCurrentThread();
+        let _ = SetThreadInformation(
+            thread,
+            ThreadPowerThrottling,
+            &state as *const _ as *const _,
+            std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+        );
+        if above_normal {
+            let _ = SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
+        }
+    }
+}
+
 /// True when any window owned by this process is currently in the foreground.
 pub fn is_app_foreground() -> bool {
     use windows::Win32::System::Threading::GetCurrentProcessId;

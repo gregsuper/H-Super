@@ -2,6 +2,14 @@
 
 All notable changes to **H-Super** will be documented in this file.
 
+## [1.0.3] - 2026-12-04
+
+### Fixed
+- **Hotkey & OSD responsiveness under high CPU load**:
+  - Switched Task Scheduler autostart priority from `<Priority>7</Priority>` (`Below Normal`) to `<Priority>5</Priority>` (`Normal`) and enforced `NORMAL_PRIORITY_CLASS` at startup so existing installations also upgrade immediately.
+  - Kept process-wide `EcoQoS` and tray working-set trimming (~0.2 MB RAM) while opting latency-critical threads (UI/OSD message loop, `OemWMIEvent` listener, and `OemWMIfun` worker) out of `EcoQoS` (`ThreadPowerThrottling` `StateMask = 0`, `THREAD_PRIORITY_ABOVE_NORMAL` for WMI threads) so hotkeys and OSD no longer stall when CPU usage is 80–90%.
+  - Made `F7` mic mute OSD non-blocking: the OSD popup now posts immediately after toggling CoreAudio mute while the BIOS LED update (`0x04, 0x0B`) runs asynchronously.
+
 ## [1.0.2] - 2026-12-04
 
 ### Added
