@@ -124,6 +124,9 @@ pub enum MainMsg {
     DownloadDriver { url: String, title: String },
     DriverDownloadDone(Result<String, String>),
     BackupDrivers,
+    RestoreDrivers,
+    RestoreDriversPicked(Option<String>),
+    RestoreDriversDone(Result<(usize, bool), String>),
     TickBackup,
     OpenPath(String),
     // System
@@ -697,6 +700,42 @@ impl Component for MainWindow {
                         Some(ctx.set_timeout(Duration::from_millis(200), MainMsg::TickBackup));
                 }
             }
+            MainMsg::RestoreDrivers => {
+                let title = t("Choose driver backup folder");
+                let done = ctx.completion();
+                std::thread::spawn(move || {
+                    let picked = win32::pick_folder(&title);
+                    let _ = done.complete(MainMsg::RestoreDriversPicked(picked));
+                });
+            }
+            MainMsg::RestoreDriversPicked(Some(folder)) => {
+                self.error = None;
+                self.info = Some(t("Installing drivers…"));
+                let done = ctx.completion();
+                std::thread::spawn(move || {
+                    let res = drivers::restore_drivers_from_dir(std::path::Path::new(&folder));
+                    let _ = done.complete(MainMsg::RestoreDriversDone(res));
+                });
+            }
+            MainMsg::RestoreDriversPicked(None) => {}
+            MainMsg::RestoreDriversDone(res) => match res {
+                Ok((count, reboot)) => {
+                    let cs = count.to_string();
+                    self.error = None;
+                    self.info = Some(if reboot {
+                        tf(
+                            "{0} driver packages installed.\nRestart Windows to finish.",
+                            &[&cs],
+                        )
+                    } else {
+                        tf("{0} driver packages installed.", &[&cs])
+                    });
+                }
+                Err(e) => {
+                    self.info = None;
+                    self.error = Some(e);
+                }
+            },
             MainMsg::TickBackup => {
                 if drivers::is_backup_running() {
                     self.backup_timer =
@@ -3096,6 +3135,14 @@ impl MainWindow {
                             c,
                             ctx.message(MainMsg::BackupDrivers),
                         ),
+                        action_row(
+                            Some("\u{E898}"),
+                            &t("Restore drivers"),
+                            Some(&t("Installs backed-up drivers from a folder.")),
+                            None,
+                            c,
+                            ctx.message(MainMsg::RestoreDrivers),
+                        ),
                     ],
                     c,
                 )
@@ -3117,18 +3164,36 @@ impl MainWindow {
                         c,
                         ctx.message(MainMsg::BackupDrivers),
                     ),
+                    action_row(
+                        Some("\u{E898}"),
+                        &t("Restore drivers"),
+                        Some(&t("Installs backed-up drivers from a folder.")),
+                        None,
+                        c,
+                        ctx.message(MainMsg::RestoreDrivers),
+                    ),
                 ],
                 c,
             ),
             drivers::DriverBackupStatus::Idle => grouped_card_with_dividers(
-                vec![action_row(
-                    Some("\u{E896}"),
-                    &t("Back up drivers"),
-                    Some(&t("Exports all installed third-party drivers to a backup folder.")),
-                    None,
-                    c,
-                    ctx.message(MainMsg::BackupDrivers),
-                )],
+                vec![
+                    action_row(
+                        Some("\u{E896}"),
+                        &t("Back up drivers"),
+                        Some(&t("Exports all installed third-party drivers to a backup folder.")),
+                        None,
+                        c,
+                        ctx.message(MainMsg::BackupDrivers),
+                    ),
+                    action_row(
+                        Some("\u{E898}"),
+                        &t("Restore drivers"),
+                        Some(&t("Installs backed-up drivers from a folder.")),
+                        None,
+                        c,
+                        ctx.message(MainMsg::RestoreDrivers),
+                    ),
+                ],
                 c,
             ),
         };

@@ -1466,6 +1466,43 @@ pub fn open_battery_report() -> Result<(), String> {
     open_target_via_shell(&out_str)
 }
 
+/// Opens a native Windows folder picker dialog (used for restoring driver backups).
+pub fn pick_folder(title: &str) -> Option<String> {
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let should_uninit = hr.is_ok();
+
+    let result = (|| -> Option<String> {
+        let dialog: IFileOpenDialog =
+            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()? };
+        let title_w = to_wide(title);
+        unsafe {
+            let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
+            if let Ok(opts) = dialog.GetOptions() {
+                let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+            }
+            dialog.Show(None).ok()?;
+            let item = dialog.GetResult().ok()?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = pwstr.to_string().ok();
+            CoTaskMemFree(Some(pwstr.0 as *const _));
+            path
+        }
+    })();
+
+    if should_uninit {
+        unsafe { CoUninitialize() };
+    }
+    result
+}
+
 /// Opens a native Windows file picker dialog to select an executable/shortcut for F10-F12.
 pub fn pick_program_file(title: &str) -> Option<String> {
     use windows::Win32::System::Com::{

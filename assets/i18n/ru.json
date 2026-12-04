@@ -599,5 +599,8 @@
   "Office": "Офис (70–90%)",
   "Travel": "Поездка (95–100%)",
   "Custom curve": "Своя кривая",
-  "{0}% · {1} cycles": "{0}% · {1} циклов"
+  "{0}% · {1} cycles": "{0}% · {1} циклов",
+  "Choose driver backup folder": "Выберите папку с резервной копией драйверов",
+  "Installs backed-up drivers from a folder.": "Устанавливает сохранённые драйверы из выбранной папки через pnputil.",
+  "Installing drivers…": "Установка драйверов…"
 }

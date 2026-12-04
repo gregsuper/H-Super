@@ -27,7 +27,7 @@ One ~2.7 MB exe in English, Russian, and Simplified Chinese. No background servi
 - **Private:** no telemetry, no accounts, no ads, no silent auto-updater. Network requests happen only when you check for driver updates or enable the optional weekly GitHub release check.
 - **Speaks your language:** English, Russian (`ru`), and Simplified Chinese (`zh`), following Windows or your choice in Settings.
 - **Self-healing:** detects missing admin rights or missing OEM WMI driver (`HnOsd`/`HwOsd`), re-applies BIOS/EC settings after sleep/hibernate resume, logs panics and shutdowns, and adapts UI controls to your laptop's actual BIOS capabilities.
-- **Tested:** 77 automated unit tests (covering BIOS encoding, fan curves, NVAPI/NVML/battery/Wi-Fi ABI layouts, OEM service & download safety filters, diagnostics privacy, i18n key parity, and semver update checks) plus a built-in `--self-test` mode.
+- **Tested:** 80 automated unit tests (covering BIOS encoding, fan curves, NVAPI/NVML/battery/Wi-Fi ABI layouts, OEM service & download/authenticode safety filters, diagnostics privacy, i18n key parity, and semver update checks) plus a built-in `--self-test` mode.
 
 ## Why
 
@@ -62,7 +62,7 @@ HONOR and HUAWEI PC Manager wrap a handful of useful hardware switches in multip
 - **Two tray menu styles & customization**: Switch between the modern **WinUI** tray menu and the **Classic Win32** context menu, and toggle individual tray items on/off to keep only what you use.
 - **Keep Awake** timer (30 min to 4 hours or indefinite, optional screen-on and Remote lid-closed mode).
 - **Custom Clipboard History Sidebar (`Ctrl+Alt+V`)**: Built-in slide-out Direct2D sidebar for both **text and images** (native DIB thumbnail decoding, deduplication, bounded 16 MB image cache, one-click restore, and Acrylic/Mica backdrop).
-- **Drivers**: check official HONOR/HUAWEI driver & BIOS catalogs and back up installed third-party drivers.
+- **Drivers**: check official HONOR/HUAWEI driver & BIOS catalogs (verified via HTTPS + `WinVerifyTrust` Authenticode signature), and back up or restore installed third-party drivers.
 - **Settings & Maintenance**: export/import settings backup, one-click **Copy diagnostics** (no serial numbers), weekly GitHub release check, and clean uninstaller.
 
 ## Popups

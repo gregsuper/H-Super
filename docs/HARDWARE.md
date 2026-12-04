@@ -26,6 +26,7 @@ The manufacturer's BIOS interface is the WMI method `OemWMIMethod.OemWMIfun` in 
 | Keyboard mode, read | `0x06` | `0x13` | — | `byte 1`: mode (`0x02` off, `0x03` dim, `0x04` bright, `0x10` auto; `0x00` = unsupported) |
 | Keyboard mode, write | `0x06` | `0x14` | mode code | — |
 | Keyboard Auto level | `0x06` | `0x15` | `0–100 %` | — |
+| Brightness step (left edge) | `0x06` | `0x35` | `0` up, `1` down | — (native firmware step + Windows OSD) |
 | Legacy Huawei keyboard read/write | `0x02` | `0x06` / `0x07` | `\GLIV` / `\SLIV` legacy levels | fallback when `06 13` is absent |
 
 ### Hardware quirks handled automatically
@@ -90,4 +91,4 @@ The same firmware raises `OemWMIEvent` in `root\wmi`. The low 16 bits of its `Fo
 
 ## Manufacturer update servers
 
-The Drivers page queries HONOR's official update platform (`update.platform.hihonorcloud.com`) and support catalog with laptop model, BIOS/driver versions, Windows version, and display language (never serial numbers). Downloads use HTTPS via `WinHTTP`.
+The Drivers page queries HONOR's official update platform (`update.platform.hihonorcloud.com`) and support catalog with laptop model, BIOS/driver versions, Windows version, and display language (never serial numbers). Downloads use HTTPS via `WinHTTP`, are restricted to trusted manufacturer domains, and `.exe`/`.msi`/`.cab` installers are verified with `WinVerifyTrust` (Authenticode) before launch.

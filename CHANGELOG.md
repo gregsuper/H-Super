@@ -2,6 +2,17 @@
 
 All notable changes to **H-Super** will be documented in this file.
 
+## [1.0.2] - 2026-12-04
+
+### Added
+- **Touchpad left-edge brightness gesture (`0x03`)**: Sliding along the left edge of supported Goodix touchpads now steps display brightness via native HONOR ACPI-WMI (`06 35 <0|1>`, triggering Windows' built-in brightness OSD) with a WMI brightness fallback (±3%).
+- **Driver backup restore**: Added **Restore drivers** on the Drivers page to install backed-up `.inf` driver packages from a folder via `pnputil /add-driver *.inf /subdirs /install` (handling reboot-required exit code `3010`).
+- **Authenticode verification for downloaded drivers**: Downloaded `.exe`, `.msi`, and `.cab` driver installers are now verified with `wintrust.dll!WinVerifyTrust` before launch.
+
+### Fixed
+- **Goodix HID sleep/disconnect recovery**: Touchpad event reader threads now automatically re-open the HID device handle after sleep or driver restarts instead of exiting permanently.
+- **Short driver token matching**: Short keywords (`<= 4` characters, e.g. `NPU`) are now matched as whole words so they do not false-match inside unrelated device names.
+
 ## [1.0.1] - 2026-12-03
 
 Initial public release of the pure-Rust **H-Super** (`HSuper.exe`).

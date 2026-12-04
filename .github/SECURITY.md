@@ -9,7 +9,7 @@ Only the latest release on [GitHub Releases](https://github.com/gregsuper/H-Supe
 - **Installation location:** H-Super installs to `C:\Program Files\HSuper\HSuper.exe`, a directory writable only by administrators, and runs via a Task Scheduler entry registered for that exact path.
 - **Process hardening:** applies DLL search-path hardening (`SetDefaultDllDirectories` / `SetDllDirectoryW("")`) on startup to prevent DLL sideloading from the current working directory.
 - **Hardware access:** communicates with the laptop EC strictly through the manufacturer's signed ACPI/WMI driver (`root\WMI` -> `OemWMIMethod` / `OemWMIEvent`) and standard Windows user-mode APIs (`IOCTL_BATTERY_*`, `SetupAPI`/HID, `iphlpapi.dll`, `nvapi64.dll`, `nvml.dll`, Intel `ControlLib.dll`). H-Super ships **no** custom or unsigned kernel drivers.
-- **Network & updates:** outbound HTTPS uses Windows `WinHTTP` with system certificate validation. H-Super never downloads or executes updates silently; release links only open `https://` URLs in your default browser.
+- **Network & updates:** outbound HTTPS uses Windows `WinHTTP` with system certificate validation. Downloaded driver packages are restricted to trusted HONOR/HUAWEI domains and verified via `WinVerifyTrust` (Authenticode) before execution. H-Super never downloads or executes app updates silently; release links only open `https://` URLs in your default browser.
 
 ## Verifying Official Releases
 

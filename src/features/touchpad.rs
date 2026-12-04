@@ -111,37 +111,85 @@ pub fn reapply() {
     }
 }
 
-/// Starts background HID event readers for volume edge swipe (taps Windows volume keys)
-/// and knuckle double-tap screenshot (triggers ms-screenclip: or Win+PrintScreen).
+/// Steps display brightness up (`up = true`) or down (`up = false`).
+/// Tries HONOR ACPI-WMI `06 35 <0|1>` first (native firmware step + Windows OSD),
+/// and falls back to `WmiMonitorBrightnessMethods.WmiSetBrightness` (±3%) if unavailable.
+fn step_brightness(up: bool) {
+    use std::os::windows::process::CommandExt;
+    let dir = if up { 0u8 } else { 1u8 };
+    if crate::hardware::bios::try_run(crate::hardware::bios::command(0x06, 0x35, &[dir])).is_some()
+    {
+        return;
+    }
+    let delta: i32 = if up { 3 } else { -3 };
+    let script = format!(
+        "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1; \
+         $w = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; \
+         if ($m -and $w) {{ $next = [Math]::Clamp([int]$m.CurrentBrightness + ({delta}), 0, 100); $w | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{ Timeout = 0; Brightness = [byte]$next }} | Out-Null }}"
+    );
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(0x0800_0000)
+        .status();
+}
+
+/// Starts background HID event readers for left-edge brightness swipe (`0x03`),
+/// right-edge volume swipe (`0x04`), and knuckle double-tap screenshot (`0x06`).
+/// Automatically re-opens the HID handle if sleep/driver restart closes it.
 pub fn start_event_listeners() {
     use std::io::Read;
     use std::os::windows::fs::OpenOptionsExt;
 
-    let sources: Vec<HidDevice> = win32::list_hid_devices()
+    let count = win32::list_hid_devices()
         .into_iter()
         .filter(|d| is_model(d) && d.usage_page >= VENDOR_PAGE)
-        .collect();
+        .count();
+    if count == 0 {
+        return;
+    }
 
-    for src in sources {
-        std::thread::spawn(move || {
+    for idx in 0..count {
+        std::thread::spawn(move || loop {
+            let sources: Vec<HidDevice> = win32::list_hid_devices()
+                .into_iter()
+                .filter(|d| is_model(d) && d.usage_page >= VENDOR_PAGE)
+                .collect();
+            let Some(src) = sources.into_iter().nth(idx) else {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                continue;
+            };
             let Ok(mut file) = std::fs::OpenOptions::new()
                 .read(true)
                 .share_mode(3)
                 .open(&src.path)
             else {
-                return;
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                continue;
             };
             let size = usize::from(src.input_report_len.max(64));
             let mut buf = vec![0u8; size];
-            let mut last_vol_step = std::time::Instant::now()
+            let mut last_bright_step = std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_secs(1))
                 .unwrap_or_else(std::time::Instant::now);
+            let mut last_vol_step = last_bright_step;
 
             while let Ok(n) = file.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
                 if n < 3 || buf[0] != REPORT_ID {
                     continue;
                 }
                 match buf[1] {
+                    0x03 if (buf[2] == 1 || buf[2] == 2) => {
+                        if registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.Edge.Brightness")
+                            .unwrap_or(true)
+                            && last_bright_step.elapsed().as_millis() >= 150
+                        {
+                            last_bright_step = std::time::Instant::now();
+                            step_brightness(buf[2] == 1);
+                        }
+                    }
                     0x04 if (buf[2] == 1 || buf[2] == 2) => {
                         if registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.Edge.Volume")
                             .unwrap_or(true)
@@ -161,6 +209,8 @@ pub fn start_event_listeners() {
                     _ => {}
                 }
             }
+            // Wait briefly after sleep or HID disconnect before re-opening handle
+            std::thread::sleep(std::time::Duration::from_secs(2));
         });
     }
 }

@@ -34,7 +34,7 @@
   - **Wi-Fi toggle**: Fast native adapter status (`GetIfTable2`) and toggle.
   - **Keep Awake**: Keep the system (and optionally the screen) awake for 30 min–4 hours or indefinitely, plus Remote mode (awake with screen off / lid closed).
   - **Clipboard history (`Ctrl+Alt+V`)**: Custom native Direct2D slide-out sidebar storing both **text and images** (decodes DIB bitmaps into crisp thumbnails with automatic deduplication, bounded memory cache, and one-click restore).
-- **Drivers**: Check official HONOR / HUAWEI driver & BIOS updates and back up installed third-party drivers before a clean Windows reinstall.
+- **Drivers**: Check official HONOR / HUAWEI driver & BIOS updates (verified with `WinVerifyTrust` Authenticode before launch), and back up or restore third-party drivers via `pnputil` for a clean Windows reinstall.
 - **Settings**:
   - **Appearance**: Theme (**System** / **Light** / **Dark**) and window backdrop (**Mica** / **Acrylic** / **None**), applied across the app, clipboard sidebar, and OSD popups.
   - **Tray menu**: Choose between **Modern (WinUI)** and **Classic (Win32)** menu styles, and customize which items appear in the tray context menu.

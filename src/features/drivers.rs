@@ -269,6 +269,34 @@ fn support_get(
     unwrap_jsonp(&body)
 }
 
+fn has_whole_word(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    let mut start = 0usize;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let idx = start + pos;
+        let end = idx + n.len();
+        let left_ok = idx == 0 || !h[idx - 1].is_ascii_alphanumeric();
+        let right_ok = end == h.len() || !h[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn matches_driver_token(haystack_upper: &str, token_upper: &str) -> bool {
+    if token_upper.len() <= 4 && token_upper.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        has_whole_word(haystack_upper, token_upper)
+    } else {
+        haystack_upper.contains(token_upper)
+    }
+}
+
 fn find_offering(profile: &DriverProfile) -> Option<String> {
     let regions = [
         ("selfservice-ap.honor.com", "UZ", "ru", "ru_UZ_X"),
@@ -348,7 +376,10 @@ fn find_offering(profile: &DriverProfile) -> Option<String> {
                     .join(" ")
                     .to_ascii_uppercase();
 
-                let score = tokens.iter().filter(|tok| hay.contains(tok.as_str())).count();
+                let score = tokens
+                    .iter()
+                    .filter(|tok| matches_driver_token(&hay, tok))
+                    .count();
                 if score > best_score {
                     best_score = score;
                     best_code = Some(code.to_string());
@@ -652,19 +683,164 @@ fn safe_package_filename(title: &str, url: &str) -> String {
     format!("{stem}.{ext}")
 }
 
+/// Verifies Authenticode digital signature on a downloaded executable/MSI/CAB via `wintrust.dll!WinVerifyTrust`.
+pub fn verify_authenticode_signature(path: &std::path::Path) -> Result<(), String> {
+    use windows::core::GUID;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    #[repr(C)]
+    struct WintrustFileInfo {
+        cb_struct: u32,
+        pcwsz_file_path: *const u16,
+        h_file: isize,
+        pg_known_subject: *const GUID,
+    }
+
+    #[repr(C)]
+    struct WintrustData {
+        cb_struct: u32,
+        p_policy_callback_data: usize,
+        p_sip_client_data: usize,
+        dw_ui_choice: u32,
+        fdw_revocation_checks: u32,
+        dw_union_choice: u32,
+        p_file: *mut WintrustFileInfo,
+        dw_state_action: u32,
+        h_wvt_state_data: isize,
+        pwsz_url_reference: *const u16,
+        dw_prov_flags: u32,
+        dw_ui_context: u32,
+        p_signature_settings: usize,
+    }
+
+    const WTD_UI_NONE: u32 = 2;
+    const WTD_REVOKE_NONE: u32 = 0;
+    const WTD_CHOICE_FILE: u32 = 1;
+    const WTD_STATEACTION_VERIFY: u32 = 1;
+    const WTD_STATEACTION_CLOSE: u32 = 2;
+    const WINTRUST_ACTION_GENERIC_VERIFY_V2: GUID =
+        GUID::from_u128(0x00AAC56B_CD44_11D0_8CC2_00C04FC295EE);
+
+    type WinVerifyTrustFn = unsafe extern "system" fn(HWND, *const GUID, *mut WintrustData) -> i32;
+
+    let path_w: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+
+    unsafe {
+        let hmod = LoadLibraryW(windows::core::w!("wintrust.dll"))
+            .map_err(|e| format!("wintrust.dll unavailable: {e}"))?;
+        let proc_addr = GetProcAddress(hmod, windows::core::s!("WinVerifyTrust"))
+            .ok_or_else(|| "WinVerifyTrust export missing".to_string())?;
+        let win_verify_trust: WinVerifyTrustFn = std::mem::transmute(proc_addr);
+
+        let mut file_info = WintrustFileInfo {
+            cb_struct: std::mem::size_of::<WintrustFileInfo>() as u32,
+            pcwsz_file_path: path_w.as_ptr(),
+            h_file: 0,
+            pg_known_subject: std::ptr::null(),
+        };
+        let mut data = WintrustData {
+            cb_struct: std::mem::size_of::<WintrustData>() as u32,
+            p_policy_callback_data: 0,
+            p_sip_client_data: 0,
+            dw_ui_choice: WTD_UI_NONE,
+            fdw_revocation_checks: WTD_REVOKE_NONE,
+            dw_union_choice: WTD_CHOICE_FILE,
+            p_file: &mut file_info,
+            dw_state_action: WTD_STATEACTION_VERIFY,
+            h_wvt_state_data: 0,
+            pwsz_url_reference: std::ptr::null(),
+            dw_prov_flags: 0,
+            dw_ui_context: 0,
+            p_signature_settings: 0,
+        };
+        let status = win_verify_trust(HWND::default(), &WINTRUST_ACTION_GENERIC_VERIFY_V2, &mut data);
+        data.dw_state_action = WTD_STATEACTION_CLOSE;
+        let _ = win_verify_trust(HWND::default(), &WINTRUST_ACTION_GENERIC_VERIFY_V2, &mut data);
+
+        if status != 0 {
+            return Err(format!("Authenticode signature verification failed (0x{:08X})", status as u32));
+        }
+    }
+    Ok(())
+}
+
 pub fn download_package(url: &str, title: &str) -> Result<String, String> {
     if !is_trusted_driver_url(url) {
         return Err("Refused untrusted driver download URL.".to_string());
     }
     let dir = std::env::temp_dir().join("HSuperDrivers");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp dir: {e}"))?;
-    let target = dir.join(safe_package_filename(title, url));
+    let filename = safe_package_filename(title, url);
+    let target = dir.join(&filename);
     let target_str = target.to_string_lossy().to_string();
 
     let bytes = winhttp_get_bytes(url)?;
     std::fs::write(&target, &bytes).map_err(|e| format!("Failed to save driver: {e}"))?;
+    if !filename.ends_with(".zip") {
+        if let Err(err) = verify_authenticode_signature(&target) {
+            let _ = std::fs::remove_file(&target);
+            return Err(err);
+        }
+    }
     let _ = win32::open_shell_target(&target_str);
     Ok(target_str)
+}
+
+/// Restores backed-up drivers from `backup_dir` using `pnputil.exe /add-driver <dir>\*.inf /subdirs /install`.
+/// Returns `(inf_count, reboot_required)`.
+pub fn restore_drivers_from_dir(backup_dir: &std::path::Path) -> Result<(usize, bool), String> {
+    if !backup_dir.is_dir() {
+        return Err("Selected folder does not exist.".to_string());
+    }
+    let mut inf_count = 0usize;
+    let mut stack = vec![backup_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("inf"))
+                {
+                    inf_count += 1;
+                }
+            }
+        }
+    }
+    if inf_count == 0 {
+        return Err("No .inf driver packages found in the selected folder.".to_string());
+    }
+    let pattern = backup_dir.join("*.inf");
+    let out = std::process::Command::new("pnputil.exe")
+        .args([
+            "/add-driver",
+            &pattern.to_string_lossy(),
+            "/subdirs",
+            "/install",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("pnputil failed: {e}"))?;
+    let code = out.status.code().unwrap_or(-1);
+    // 0 = success, 3010 (ERROR_SUCCESS_REBOOT_REQUIRED) = success, reboot needed
+    if code == 0 || code == 3010 {
+        Ok((inf_count, code == 3010))
+    } else {
+        let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Err(if msg.is_empty() {
+            format!("pnputil exited with code {code}")
+        } else {
+            msg
+        })
+    }
 }
 
 pub fn run_backup_local(dest_dir: &str) -> Result<(), String> {
@@ -955,5 +1131,31 @@ mod backup_tests {
             safe_package_filename("///", "https://update.dbankcdn.com/a.bat"),
             "driver.exe"
         );
+    }
+
+    #[test]
+    fn matches_short_driver_tokens_only_as_whole_words() {
+        assert!(matches_driver_token("INTEL AI BOOST NPU DRIVER", "NPU"));
+        assert!(!matches_driver_token("MICROSOFT INPUT CONFIGURATION DEVICE", "NPU"));
+        assert!(matches_driver_token("MAGICBOOK PRO 16", "MAGICBOOK"));
+    }
+
+    #[test]
+    fn restore_drivers_rejects_missing_and_empty_folders() {
+        let missing = std::env::temp_dir().join("hsuper_missing_drivers_dir_12345");
+        assert!(restore_drivers_from_dir(&missing).is_err());
+
+        let empty = std::env::temp_dir().join(format!("hsuper_empty_drv_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&empty);
+        assert!(restore_drivers_from_dir(&empty).is_err());
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn verify_authenticode_rejects_unsigned_temp_file() {
+        let tmp = std::env::temp_dir().join(format!("hsuper_unsigned_{}.exe", std::process::id()));
+        std::fs::write(&tmp, b"MZnot-signed").unwrap();
+        assert!(verify_authenticode_signature(&tmp).is_err());
+        let _ = std::fs::remove_file(&tmp);
     }
 }

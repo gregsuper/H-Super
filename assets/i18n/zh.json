@@ -599,5 +599,8 @@
   "Office": "办公 (70–90%)",
   "Travel": "差旅 (95–100%)",
   "Custom curve": "自定义曲线",
-  "{0}% · {1} cycles": "{0}% · {1} 次循环"
+  "{0}% · {1} cycles": "{0}% · {1} 次循环",
+  "Choose driver backup folder": "选择驱动程序备份文件夹",
+  "Installs backed-up drivers from a folder.": "使用 pnputil 从文件夹安装已备份的驱动程序。",
+  "Installing drivers…": "正在安装驱动程序…"
 }
