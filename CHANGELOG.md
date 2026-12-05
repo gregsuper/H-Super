@@ -2,6 +2,14 @@
 
 All notable changes to **H-Super** will be documented in this file.
 
+## [1.0.4] - 2026-12-05
+
+### Fixed
+- **Instant display resolution & DPI change handling**:
+  - Added `WM_DISPLAYCHANGE` (`0x007E`) and `WM_DPICHANGED` (`0x02E0`) handling in `reactor.rs` so display settings, refresh rates, tray state, and the main window update immediately when screen resolution, scaling, or monitor layout changes.
+  - Added `monitor_dpi_scale` (`MonitorFromPoint` + `GetDpiForMonitor`) for OSD positioning, `centered_placement`, and the clipboard sidebar instead of relying on stale hidden-window or system-boot DPI values, and invalidated OSD blur/DC caches on display changes.
+  - Added live repositioning (`reposition_if_open`) and `WM_DISPLAYCHANGE`/`WM_DPICHANGED` handling to the clipboard sidebar so an open panel immediately adapts to the new work area and DPI.
+
 ## [1.0.3] - 2026-12-04
 
 ### Fixed

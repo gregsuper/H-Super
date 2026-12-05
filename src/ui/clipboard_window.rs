@@ -1,7 +1,7 @@
 use crate::features::clipboard::{self, ClipboardEntry};
 use crate::i18n::{t, tf};
 use crate::state::read_appearance;
-use crate::ui::d2d::{dpi_scale, Canvas, D2dContext};
+use crate::ui::d2d::{monitor_dpi_scale, Canvas, D2dContext};
 use crate::ui::osd_window::{self, work_area_rect, PopupIcon};
 use crate::ui::theme::{palette, Rgba};
 use std::cell::RefCell;
@@ -150,7 +150,7 @@ pub fn show() {
     }
 
     let (wx, wy, ww, wh) = work_area_rect();
-    let scale = dpi_scale(hwnd);
+    let scale = monitor_dpi_scale(wx + ww / 2, wy + wh / 2);
     let margin = (LOGICAL_MARGIN * scale).round() as i32;
     let panel_w = (LOGICAL_WIDTH * scale).round() as i32;
     let panel_h = (wh - 2 * margin).max((240.0 * scale).round() as i32);
@@ -164,6 +164,9 @@ pub fn show() {
 
     SIDEBAR.with(|c| {
         if let Some(st) = c.borrow_mut().as_mut() {
+            if st.panel_w != panel_w || st.panel_h != panel_h || (st.scale - scale).abs() > 0.01 {
+                st.rt = None;
+            }
             st.items = clipboard::snapshot();
             st.scale = scale;
             st.target_x = target_x;
@@ -210,6 +213,49 @@ pub fn show() {
     unsafe {
         let _ = SetTimer(hwnd, TIMER_SLIDE, 10, None);
         let _ = SetTimer(hwnd, TIMER_OUTSIDE, 50, None);
+    }
+}
+
+pub fn reposition_if_open() {
+    let (wx, wy, ww, wh) = work_area_rect();
+    let scale = monitor_dpi_scale(wx + ww / 2, wy + wh / 2);
+    let margin = (LOGICAL_MARGIN * scale).round() as i32;
+    let panel_w = (LOGICAL_WIDTH * scale).round() as i32;
+    let panel_h = (wh - 2 * margin).max((240.0 * scale).round() as i32);
+    let top_y = wy + margin;
+    let target_x = wx + ww - panel_w - margin;
+    let hidden_x = wx + ww;
+
+    let mut hwnd_to_move = None;
+    SIDEBAR.with(|c| {
+        if let Some(st) = c.borrow_mut().as_mut() {
+            if st.panel_w != panel_w || st.panel_h != panel_h || (st.scale - scale).abs() > 0.01 {
+                st.rt = None;
+            }
+            st.scale = scale;
+            st.target_x = target_x;
+            st.hidden_x = hidden_x;
+            st.top_y = top_y;
+            st.panel_w = panel_w;
+            st.panel_h = panel_h;
+            if st.visible && !st.sliding_out {
+                hwnd_to_move = Some(st.hwnd);
+            }
+        }
+    });
+    if let Some(hwnd) = hwnd_to_move {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                target_x,
+                top_y,
+                panel_w,
+                panel_h,
+                windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+            );
+            let _ = InvalidateRect(hwnd, None, false);
+        }
     }
 }
 
@@ -822,6 +868,10 @@ unsafe extern "system" fn wnd_proc(
                 }
             });
             let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        0x007E /* WM_DISPLAYCHANGE */ | 0x02E0 /* WM_DPICHANGED */ => {
+            reposition_if_open();
             LRESULT(0)
         }
         WM_DESTROY => LRESULT(0),

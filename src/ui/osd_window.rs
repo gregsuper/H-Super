@@ -1,4 +1,4 @@
-use super::d2d::{dpi_scale, Canvas, D2dContext};
+use super::d2d::{monitor_dpi_scale, Canvas, D2dContext};
 use super::theme::{palette, Rgba};
 use crate::state::read_appearance;
 use std::cell::RefCell;
@@ -273,7 +273,7 @@ pub fn show_popup_on_ui(
         .clamp(floor, 560.0);
 
     let (sx, sy, sw, sh) = work_area_rect();
-    let scale = dpi_scale(hwnd);
+    let scale = monitor_dpi_scale(sx + sw / 2, sy + sh / 2);
     let pad_px = (SHADOW_PAD_DIP * scale).round() as i32;
     let pill_w_px = (pill_w_dip * scale).round() as i32;
     let pill_h_px = (PILL_HEIGHT_DIP * scale).round() as i32;
@@ -949,14 +949,18 @@ pub fn work_area_rect() -> (i32, i32, i32, i32) {
     }
 }
 
+pub fn invalidate_display_cache() {
+    OSD.with(|cell| {
+        if let Some(st) = cell.borrow_mut().as_mut() {
+            st.cached_blur = None;
+            st.dc_rt = None;
+        }
+    });
+}
+
 pub fn centered_placement(dip_w: f64, dip_h: f64) -> windows_reactor::WindowPlacement {
     let (wx, wy, ww, wh) = work_area_rect();
-    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() };
-    let scale = if dpi > 0 {
-        (dpi as f64 / 96.0).max(1.0)
-    } else {
-        1.0
-    };
+    let scale = monitor_dpi_scale(wx + ww / 2, wy + wh / 2) as f64;
     let phys_w = ((dip_w * scale).round() as i32)
         .min((ww as f64 * 0.92) as i32)
         .max(200);
@@ -1030,6 +1034,10 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
+            LRESULT(0)
+        }
+        0x007E /* WM_DISPLAYCHANGE */ | 0x02E0 /* WM_DPICHANGED */ => {
+            invalidate_display_cache();
             LRESULT(0)
         }
         WM_DESTROY => LRESULT(0),

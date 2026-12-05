@@ -2,8 +2,8 @@
 1 ICON "assets/icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,0,3,0
-PRODUCTVERSION 1,0,3,0
+FILEVERSION 1,0,4,0
+PRODUCTVERSION 1,0,4,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -16,12 +16,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "H-Super Contributors\0"
             VALUE "FileDescription", "H-Super - Control center\0"
-            VALUE "FileVersion", "1.0.3.0\0"
+            VALUE "FileVersion", "1.0.4.0\0"
             VALUE "InternalName", "HSuper\0"
             VALUE "LegalCopyright", "GPL-3.0 License\0"
             VALUE "OriginalFilename", "HSuper.exe\0"
             VALUE "ProductName", "H-Super\0"
-            VALUE "ProductVersion", "1.0.3\0"
+            VALUE "ProductVersion", "1.0.4\0"
         END
     END
     BLOCK "VarFileInfo"

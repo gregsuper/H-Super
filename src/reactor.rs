@@ -1118,6 +1118,12 @@ unsafe extern "system" fn bridge_wnd_proc(
             send_app(AppMsg::Refresh);
             LRESULT(0)
         }
+        0x007E /* WM_DISPLAYCHANGE */ | 0x02E0 /* WM_DPICHANGED */ => {
+            osd_window::invalidate_display_cache();
+            clipboard_window::reposition_if_open();
+            send_app(AppMsg::Refresh);
+            LRESULT(0)
+        }
         0x0219 /* WM_DEVICECHANGE */ => {
             if devices::sync_touchpad_with_mouse(true).is_some() {
                 send_app(AppMsg::Refresh);

@@ -35,6 +35,25 @@ pub fn dpi_scale(hwnd: HWND) -> f32 {
     }
 }
 
+/// Returns the effective DPI scale for the monitor containing `(x, y)`.
+/// Unlike `GetDpiForWindow` on a hidden window or `GetDpiForSystem`, this always
+/// reflects the live monitor DPI right after a resolution or scaling change.
+pub fn monitor_dpi_scale(x: i32, y: i32) -> f32 {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let hmon = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTOPRIMARY) };
+    let mut dpi_x = 0u32;
+    let mut dpi_y = 0u32;
+    if unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok()
+        && dpi_x > 0
+    {
+        (dpi_x as f32 / 96.0).max(1.0)
+    } else {
+        1.0
+    }
+}
+
 #[derive(Clone)]
 pub struct D2dContext {
     pub factory: ID2D1Factory,
