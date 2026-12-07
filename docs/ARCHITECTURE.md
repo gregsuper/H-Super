@@ -27,9 +27,10 @@ src/
 │   ├── battery.rs     # IOCTL_BATTERY_* capacity, wear, cycle count, charge rate
 │   ├── registry.rs    # HKCU\Software\HSuper & HKLM hardware registry helpers
 │   └── hardening.rs   # DLL search-path hardening
-├── features/          # Feature modules (charge_limit, performance_mode, cooling,
-│                      # gpu_mux, gpu_oc, display, keyboard_light, fn_lock, hotkeys,
-│                      # touchpad, devices, keep_awake, clipboard, schedule, drivers)
+├── features/          # Feature modules (charge_limit, performance_mode, power_tuning,
+│                      # cooling, fan_diagnostics, gpu_mux, gpu_oc, display, keyboard_light,
+│                      # fn_lock, hotkeys, touchpad, devices, keep_awake, clipboard,
+│                      # app_profiles, pc_manager_compat, schedule, drivers)
 ├── maintenance/       # installer, autostart, updater, backup, logger, self_test
 └── ui/                # main_window, setup_window, osd_window, clipboard_window, tray_menu
 assets/

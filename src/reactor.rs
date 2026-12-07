@@ -515,6 +515,25 @@ impl HSuperApp {
             }
         } else if eq("disp_auto") {
             let _ = display::set_auto_rate(true);
+        } else if eq("disp_curtain") {
+            display::show_black_curtain();
+        } else if eq("disp_ext") {
+            let next = !display::is_external_only_active();
+            let _ = display::set_external_only(next);
+        } else if eq("shadow_off") {
+            let _ = display::set_shadow_boost("off");
+        } else if eq("shadow_soft") {
+            let _ = display::set_shadow_boost("soft");
+        } else if eq("shadow_strong") {
+            let _ = display::set_shadow_boost("strong");
+        } else if eq("turbo_full") {
+            let _ = crate::features::power_tuning::set_turbo_mode("full");
+        } else if eq("turbo_gaming") {
+            let _ = crate::features::power_tuning::set_turbo_mode("gaming");
+        } else if eq("turbo_eff") {
+            let _ = crate::features::power_tuning::set_turbo_mode("efficient");
+        } else if eq("turbo_off") {
+            let _ = crate::features::power_tuning::set_turbo_mode("off");
         } else if eq("col_native") {
             let _ = display::set_color_mode("Native");
         } else if eq("col_srgb") {
@@ -804,6 +823,17 @@ fn init_win32_event_bridge() {
         ) {
             *POWER_NOTIFY.lock().unwrap() = Some(pn.0);
         }
+        // Register for Win+L lock/unlock notifications (WM_WTSSESSION_CHANGE)
+        if let Ok(wts) = windows::Win32::System::LibraryLoader::LoadLibraryW(w!("wtsapi32.dll")) {
+            if let Some(p) = windows::Win32::System::LibraryLoader::GetProcAddress(
+                wts,
+                windows::core::s!("WTSRegisterSessionNotification"),
+            ) {
+                type WtsRegFn = unsafe extern "system" fn(HWND, u32) -> i32;
+                let reg: WtsRegFn = std::mem::transmute(p);
+                let _ = reg(hwnd, 0); // NOTIFY_FOR_THIS_SESSION = 0
+            }
+        }
         let _ = SetTimer(hwnd, TIMER_SCHEDULE, 60_000, None);
     }
 
@@ -836,6 +866,7 @@ fn init_win32_event_bridge() {
     hotkeys::start_bios_key_listener(move || unsafe {
         let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_REFRESH, WPARAM(0), LPARAM(0));
     });
+    crate::features::app_profiles::start_watcher();
 }
 
 fn fast_exit(_ctx: &ApplicationContext<HSuperApp>) {
@@ -873,6 +904,7 @@ fn check_battery_alerts() {
     let Some(pct) = p.percent else {
         return;
     };
+    crate::features::keyboard_light::on_battery_level_check(p.plugged_in, pct);
     if p.plugged_in {
         *LOW_BATT_NOTIFIED.lock().unwrap() = false;
         let charge_once =
@@ -957,6 +989,7 @@ fn on_power_change() {
             let _ = display::set_auto_rate(true);
         }
         crate::features::gpu_mux::on_power_change(p.plugged_in);
+        crate::features::power_tuning::handle_power_source_change(p.plugged_in);
         if registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false) {
             if p.plugged_in {
                 let _ = registry::write_hkcu_flag(
@@ -1113,6 +1146,15 @@ unsafe extern "system" fn bridge_wnd_proc(
                 on_power_change();
             }
             LRESULT(1)
+        }
+        0x02B1 => {
+            // WM_WTSSESSION_CHANGE: 7 = WTS_SESSION_LOCK, 8 = WTS_SESSION_UNLOCK
+            if wparam.0 == 7 {
+                crate::features::keyboard_light::on_session_lock_change(true);
+            } else if wparam.0 == 8 {
+                crate::features::keyboard_light::on_session_lock_change(false);
+            }
+            LRESULT(0)
         }
         WM_SETTINGCHANGE => {
             send_app(AppMsg::Refresh);

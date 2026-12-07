@@ -91,6 +91,21 @@ fn persist_user_state(name: &str, value: &str) {
         "gpu-mode" => {
             let _ = registry::write_hkcu_string(H_SUPER_KEY, "Gpu.Mode", Some(value));
         }
+        "charge-turbo" => {
+            if let Ok(en) = parse_bool(value) {
+                let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Charge.Turbo", Some(en));
+            }
+        }
+        "lid-power-on" => {
+            if let Ok(en) = parse_bool(value) {
+                let _ = registry::write_hkcu_flag(H_SUPER_KEY, "LidPowerOn.Enabled", Some(en));
+            }
+        }
+        "power-unlock" => {
+            if let Ok(en) = parse_bool(value) {
+                let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Power.Unlock", Some(en));
+            }
+        }
         _ => {}
     }
 }
@@ -98,6 +113,19 @@ fn persist_user_state(name: &str, value: &str) {
 pub fn run_local(name: &str, value: &str) -> Result<(), String> {
     match name {
         "charge-limit" => charge_limit::apply_preset(value),
+        "charge-turbo" => charge_limit::set_charge_turbo(parse_bool(value)?),
+        "lid-power-on" => devices::set_lid_power_on(parse_bool(value)?),
+        "power-unlock" => devices::set_power_unlock(parse_bool(value)?),
+        "reboot-uefi" => win32::reboot_to_uefi(),
+        "cpu-turbo" => crate::features::power_tuning::set_turbo_mode(value),
+        "sleep-hibernate" => {
+            let secs: u32 = value.parse().map_err(|_| format!("Invalid seconds: {value}"))?;
+            crate::features::power_tuning::set_sleep_hibernate_dc_secs(secs)
+        }
+        "battery-saver" => {
+            let pct: u32 = value.parse().map_err(|_| format!("Invalid percent: {value}"))?;
+            crate::features::power_tuning::set_battery_saver_threshold(pct)
+        }
         "keyboard-light" => keyboard_light::apply_mode(value),
         "keyboard-light-timeout" => {
             let secs: u16 = value.parse().map_err(|_| format!("Invalid timeout: {value}"))?;

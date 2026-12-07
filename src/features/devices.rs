@@ -549,6 +549,68 @@ pub fn toggle_wifi() -> Result<bool, String> {
     Ok(next)
 }
 
+/// Decodes BIOS `GPLO` (`0x06 0x1E`) response for "Power on by opening lid".
+pub fn decode_lid_power_on(reply: &[u8]) -> Option<bool> {
+    if reply.len() < 2 || reply[0] != 0 {
+        return None;
+    }
+    match reply[1] {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
+    }
+}
+
+/// Probes and reads BIOS `GPLO` (`0x06 0x1E`) — "Power on when opening lid".
+/// Returns `(supported, enabled)`.
+pub fn read_lid_power_on() -> (bool, bool) {
+    use std::sync::OnceLock;
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    if !win32::is_elevated() {
+        let sup = registry::read_hkcu_flag(H_SUPER_KEY, "LidPowerOn.Supported").unwrap_or(false);
+        let en = registry::read_hkcu_flag(H_SUPER_KEY, "LidPowerOn.Enabled").unwrap_or(false);
+        return (sup, en);
+    }
+    if let Some(&false) = SUPPORTED.get() {
+        return (false, false);
+    }
+    match bios::try_run(bios::command(0x06, 0x1E, &[])).and_then(|r| decode_lid_power_on(&r)) {
+        Some(en) => {
+            let _ = SUPPORTED.set(true);
+            let _ = registry::write_hkcu_flag(H_SUPER_KEY, "LidPowerOn.Supported", Some(true));
+            let _ = registry::write_hkcu_flag(H_SUPER_KEY, "LidPowerOn.Enabled", Some(en));
+            (true, en)
+        }
+        None => {
+            let _ = SUPPORTED.set(false);
+            let _ = registry::write_hkcu_flag(H_SUPER_KEY, "LidPowerOn.Supported", Some(false));
+            (false, false)
+        }
+    }
+}
+
+/// Sets BIOS `SPLO` (`0x06 0x1D`) — "Power on when opening lid".
+pub fn set_lid_power_on(enabled: bool) -> Result<(), String> {
+    let arg = if enabled { 1u8 } else { 0u8 };
+    bios::run(bios::command(0x06, 0x1D, &[arg])).map_err(|e| e.to_string())?;
+    let _ = registry::write_hkcu_flag(H_SUPER_KEY, "LidPowerOn.Supported", Some(true));
+    let _ = registry::write_hkcu_flag(H_SUPER_KEY, "LidPowerOn.Enabled", Some(enabled));
+    Ok(())
+}
+
+/// Returns stored BIOS Power Unlock (`0x04 0x0F`) state.
+pub fn is_power_unlock_enabled() -> bool {
+    registry::read_hkcu_flag(H_SUPER_KEY, "Power.Unlock").unwrap_or(false)
+}
+
+/// Sets BIOS Power Unlock (`0x04 0x0F`, arg `1` = enabled, `0` = disabled).
+pub fn set_power_unlock(enabled: bool) -> Result<(), String> {
+    let arg = if enabled { 1u8 } else { 0u8 };
+    bios::run(bios::command(0x04, 0x0F, &[arg])).map_err(|e| e.to_string())?;
+    let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Power.Unlock", Some(enabled));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,5 +653,14 @@ mod tests {
 
         // Truncated buffer must return None safely
         assert_eq!(parse_mib_if_row2_wifi(&row[..100]), None);
+    }
+
+    #[test]
+    fn decodes_lid_power_on_gplo_replies() {
+        assert_eq!(decode_lid_power_on(&[0x00, 0x01]), Some(true));
+        assert_eq!(decode_lid_power_on(&[0x00, 0x00]), Some(false));
+        assert_eq!(decode_lid_power_on(&[0x00, 0x02]), None);
+        assert_eq!(decode_lid_power_on(&[0x01, 0x01]), None);
+        assert_eq!(decode_lid_power_on(&[]), None);
     }
 }

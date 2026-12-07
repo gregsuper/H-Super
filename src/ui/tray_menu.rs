@@ -57,38 +57,93 @@ pub fn taskbar_created_msg() -> u32 {
 }
 
 const TRAY_HIDDEN_KEY: &str = "App.TrayHidden";
+const TRAY_MORE_KEY: &str = "App.TrayMore";
 
-pub fn is_item_visible(id: &str) -> bool {
-    let Some(raw) = registry::read_hkcu_string(registry::H_SUPER_KEY, TRAY_HIDDEN_KEY) else {
-        return true;
-    };
-    !raw.split(',').any(|s| s.trim() == id)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayPlacement {
+    Main,
+    More,
+    Hidden,
 }
 
-pub fn set_item_visible(id: &str, visible: bool) {
-    let mut hidden: Vec<String> =
-        registry::read_hkcu_string(registry::H_SUPER_KEY, TRAY_HIDDEN_KEY)
-            .map(|raw| {
-                raw.split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-    hidden.retain(|s| s != id);
-    if !visible {
-        hidden.push(id.to_string());
-    }
-    let joined = hidden.join(",");
+fn read_id_list(key: &str) -> Vec<String> {
+    registry::read_hkcu_string(registry::H_SUPER_KEY, key)
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn write_id_list(key: &str, items: &[String]) {
+    let joined = items.join(",");
     let _ = registry::write_hkcu_string(
         registry::H_SUPER_KEY,
-        TRAY_HIDDEN_KEY,
+        key,
         if joined.is_empty() {
             None
         } else {
             Some(joined.as_str())
         },
     );
+}
+
+pub fn item_placement(id: &str) -> TrayPlacement {
+    if read_id_list(TRAY_HIDDEN_KEY).iter().any(|s| s == id) {
+        TrayPlacement::Hidden
+    } else if read_id_list(TRAY_MORE_KEY).iter().any(|s| s == id) {
+        TrayPlacement::More
+    } else {
+        // Default new secondary tools into the "More settings" child submenu so the main menu stays clean
+        match id {
+            "cpu_turbo" | "shadow_boost" | "black_curtain" | "external_only" => TrayPlacement::More,
+            _ => TrayPlacement::Main,
+        }
+    }
+}
+
+pub fn set_item_placement(id: &str, placement: TrayPlacement) {
+    let mut hidden = read_id_list(TRAY_HIDDEN_KEY);
+    let mut more = read_id_list(TRAY_MORE_KEY);
+    hidden.retain(|s| s != id);
+    more.retain(|s| s != id);
+    match placement {
+        TrayPlacement::Main => {}
+        TrayPlacement::More => more.push(id.to_string()),
+        TrayPlacement::Hidden => hidden.push(id.to_string()),
+    }
+    write_id_list(TRAY_HIDDEN_KEY, &hidden);
+    write_id_list(TRAY_MORE_KEY, &more);
+}
+
+pub fn is_item_visible(id: &str) -> bool {
+    item_placement(id) != TrayPlacement::Hidden
+}
+
+pub fn set_item_visible(id: &str, visible: bool) {
+    set_item_placement(
+        id,
+        if visible {
+            TrayPlacement::Main
+        } else {
+            TrayPlacement::Hidden
+        },
+    );
+}
+
+fn push_placed(
+    id: &str,
+    entry: TrayEntry,
+    main_target: &mut Vec<TrayEntry>,
+    more_target: &mut Vec<TrayEntry>,
+) {
+    match item_placement(id) {
+        TrayPlacement::Main => main_target.push(entry),
+        TrayPlacement::More => more_target.push(entry),
+        TrayPlacement::Hidden => {}
+    }
 }
 
 pub fn collect_entries() -> Vec<TrayEntry> {
@@ -120,6 +175,7 @@ pub fn collect_entries() -> Vec<TrayEntry> {
     entries.push(item("settings", t("Settings"), false));
 
     let mut groups: Vec<Vec<TrayEntry>> = Vec::new();
+    let mut more_items: Vec<TrayEntry> = Vec::new();
 
     // Group 1: Power, Battery, Cooling, Graphics
     let mut power_group: Vec<TrayEntry> = Vec::new();
@@ -145,73 +201,112 @@ pub fn collect_entries() -> Vec<TrayEntry> {
                 win_perf == Some("Performance"),
             ),
         ]);
-        power_group.push(TrayEntry::Submenu {
-            key: "sub_perf",
-            label: t("Power mode"),
-            items: perf_items,
-        });
+        push_placed(
+            "performance",
+            TrayEntry::Submenu {
+                key: "sub_perf",
+                label: t("Power mode"),
+                items: perf_items,
+            },
+            &mut power_group,
+            &mut more_items,
+        );
+    }
+
+    if is_item_visible("cpu_turbo") {
+        let turbo_cur = crate::features::power_tuning::read_turbo_mode();
+        push_placed(
+            "cpu_turbo",
+            TrayEntry::Submenu {
+                key: "sub_turbo",
+                label: t("CPU Turbo Boost"),
+                items: vec![
+                    item("turbo_full", t("Full"), turbo_cur == "full"),
+                    item("turbo_gaming", t("Gaming (≤ 3.6 GHz)"), turbo_cur == "gaming"),
+                    item("turbo_eff", t("Efficient"), turbo_cur == "efficient"),
+                    item("turbo_off", t("Off"), turbo_cur == "off"),
+                ],
+            },
+            &mut power_group,
+            &mut more_items,
+        );
     }
 
     if is_item_visible("charge") {
-        power_group.push(TrayEntry::Submenu {
-            key: "sub_chg",
-            label: t("Charge limit"),
-            items: vec![
-                item("chg_home", t("Home · 40–70%"), chg_cur.as_deref() == Some("Home")),
-                item(
-                    "chg_office",
-                    t("Office · 70–90%"),
-                    chg_cur.as_deref() == Some("Office"),
-                ),
-                item(
-                    "chg_travel",
-                    t("Travel · 95–100%"),
-                    chg_cur.as_deref() == Some("Travel"),
-                ),
-                item(
-                    "chg_off",
-                    t("Off · always 100%"),
-                    chg_cur.as_deref() == Some("Off"),
-                ),
-                TrayEntry::Separator("sep_chg"),
-                item("chg_once", t("Charge to 100% once"), chg_once),
-            ],
-        });
+        push_placed(
+            "charge",
+            TrayEntry::Submenu {
+                key: "sub_chg",
+                label: t("Charge limit"),
+                items: vec![
+                    item("chg_home", t("Home · 40–70%"), chg_cur.as_deref() == Some("Home")),
+                    item(
+                        "chg_office",
+                        t("Office · 70–90%"),
+                        chg_cur.as_deref() == Some("Office"),
+                    ),
+                    item(
+                        "chg_travel",
+                        t("Travel · 95–100%"),
+                        chg_cur.as_deref() == Some("Travel"),
+                    ),
+                    item(
+                        "chg_off",
+                        t("Off · always 100%"),
+                        chg_cur.as_deref() == Some("Off"),
+                    ),
+                    TrayEntry::Separator("sep_chg"),
+                    item("chg_once", t("Charge to 100% once"), chg_once),
+                ],
+            },
+            &mut power_group,
+            &mut more_items,
+        );
     }
 
     if crate::features::cooling::is_supported() && is_item_visible("cooling") {
         let cs = crate::features::cooling::read_state();
-        power_group.push(item("fan_turbo", t("Turbo fan"), cs.fan_full));
+        push_placed(
+            "cooling",
+            item("fan_turbo", t("Turbo fan"), cs.fan_full),
+            &mut power_group,
+            &mut more_items,
+        );
     }
 
     if crate::features::gpu_mux::is_supported() && is_item_visible("gpu") {
         let gpu = crate::features::gpu_mux::read_status();
-        power_group.push(TrayEntry::Submenu {
-            key: "sub_gpu",
-            label: t("Graphics"),
-            items: vec![
-                item(
-                    "gpu_hybrid",
-                    t("Dual GPU mode"),
-                    gpu.effective_mode == "Hybrid",
-                ),
-                item(
-                    "gpu_smart",
-                    t("Smart GPU mode"),
-                    gpu.effective_mode == "Smart",
-                ),
-                item(
-                    "gpu_integrated",
-                    t("Integrated GPU only"),
-                    gpu.effective_mode == "Integrated",
-                ),
-                item(
-                    "gpu_discrete",
-                    t("Discrete GPU only"),
-                    gpu.effective_mode == "Discrete",
-                ),
-            ],
-        });
+        push_placed(
+            "gpu",
+            TrayEntry::Submenu {
+                key: "sub_gpu",
+                label: t("Graphics"),
+                items: vec![
+                    item(
+                        "gpu_hybrid",
+                        t("Dual GPU mode"),
+                        gpu.effective_mode == "Hybrid",
+                    ),
+                    item(
+                        "gpu_smart",
+                        t("Smart GPU mode"),
+                        gpu.effective_mode == "Smart",
+                    ),
+                    item(
+                        "gpu_integrated",
+                        t("Integrated GPU only"),
+                        gpu.effective_mode == "Integrated",
+                    ),
+                    item(
+                        "gpu_discrete",
+                        t("Discrete GPU only"),
+                        gpu.effective_mode == "Discrete",
+                    ),
+                ],
+            },
+            &mut power_group,
+            &mut more_items,
+        );
     }
     if !power_group.is_empty() {
         groups.push(power_group);
@@ -257,11 +352,53 @@ pub fn collect_entries() -> Vec<TrayEntry> {
             disp_items.push(item("col_white", t("Keep native white"), disp_state.native_white));
         }
 
-        device_group.push(TrayEntry::Submenu {
-            key: "sub_disp",
-            label: t("Display"),
-            items: disp_items,
-        });
+        push_placed(
+            "display",
+            TrayEntry::Submenu {
+                key: "sub_disp",
+                label: t("Display"),
+                items: disp_items,
+            },
+            &mut device_group,
+            &mut more_items,
+        );
+    }
+
+    if is_item_visible("shadow_boost") {
+        push_placed(
+            "shadow_boost",
+            TrayEntry::Submenu {
+                key: "sub_shadow",
+                label: t("Shadow boost"),
+                items: vec![
+                    item("shadow_off", t("Off"), disp_state.shadow_boost == "off"),
+                    item("shadow_soft", t("Soft"), disp_state.shadow_boost == "soft"),
+                    item("shadow_strong", t("Strong"), disp_state.shadow_boost == "strong"),
+                ],
+            },
+            &mut device_group,
+            &mut more_items,
+        );
+    }
+
+    if is_item_visible("black_curtain") {
+        push_placed(
+            "black_curtain",
+            item("disp_curtain", t("Black curtain"), disp_state.black_curtain_active),
+            &mut device_group,
+            &mut more_items,
+        );
+    }
+
+    if (disp_state.external_monitor_connected || disp_state.external_only)
+        && is_item_visible("external_only")
+    {
+        push_placed(
+            "external_only",
+            item("disp_ext", t("External display only"), disp_state.external_only),
+            &mut device_group,
+            &mut more_items,
+        );
     }
 
     if is_item_visible("keyboard") && keyboard_light::is_supported() {
@@ -283,60 +420,85 @@ pub fn collect_entries() -> Vec<TrayEntry> {
             item("kb_idle_60", t("After 1 min"), kb_idle == 60),
             item("kb_idle_300", t("After 5 min"), kb_idle == 300),
         ]);
-        device_group.push(TrayEntry::Submenu {
-            key: "sub_kb",
-            label: t("Keyboard"),
-            items: kb_items,
-        });
+        push_placed(
+            "keyboard",
+            TrayEntry::Submenu {
+                key: "sub_kb",
+                label: t("Keyboard"),
+                items: kb_items,
+            },
+            &mut device_group,
+            &mut more_items,
+        );
     }
 
     if is_item_visible("fn") {
-        device_group.push(TrayEntry::Submenu {
-            key: "sub_fn",
-            label: t("Fn lock"),
-            items: vec![
-                item(
-                    "fn_std",
-                    t("Standard F-keys (F5 = reload)"),
-                    fn_cur.as_deref() != Some("Media"),
-                ),
-                item(
-                    "fn_media",
-                    t("Media keys (F5 = volume)"),
-                    fn_cur.as_deref() == Some("Media"),
-                ),
-            ],
-        });
+        push_placed(
+            "fn",
+            TrayEntry::Submenu {
+                key: "sub_fn",
+                label: t("Fn lock"),
+                items: vec![
+                    item(
+                        "fn_std",
+                        t("Standard F-keys (F5 = reload)"),
+                        fn_cur.as_deref() != Some("Media"),
+                    ),
+                    item(
+                        "fn_media",
+                        t("Media keys (F5 = volume)"),
+                        fn_cur.as_deref() == Some("Media"),
+                    ),
+                ],
+            },
+            &mut device_group,
+            &mut more_items,
+        );
     }
 
     if touchpad::is_present() && is_item_visible("touchpad") {
         let vib = registry::read_hkcu_string(registry::H_SUPER_KEY, "Touchpad.Vibration");
-        device_group.push(TrayEntry::Submenu {
-            key: "sub_tp",
-            label: t("Touchpad"),
-            items: vec![
-                item("tp_soft", t("Soft"), vib.as_deref() == Some("Soft")),
-                item("tp_med", t("Medium"), vib.as_deref() == Some("Medium")),
-                item("tp_strong", t("Strong"), vib.as_deref() == Some("Strong")),
-            ],
-        });
+        push_placed(
+            "touchpad",
+            TrayEntry::Submenu {
+                key: "sub_tp",
+                label: t("Touchpad"),
+                items: vec![
+                    item("tp_soft", t("Soft"), vib.as_deref() == Some("Soft")),
+                    item("tp_med", t("Medium"), vib.as_deref() == Some("Medium")),
+                    item("tp_strong", t("Strong"), vib.as_deref() == Some("Strong")),
+                ],
+            },
+            &mut device_group,
+            &mut more_items,
+        );
     }
 
     if devices::is_touchscreen_supported() && is_item_visible("touchscreen") {
         let on = !devices::is_touchscreen_disabled().unwrap_or(false);
-        device_group.push(item("touch_toggle", t("Touchscreen"), on));
+        push_placed(
+            "touchscreen",
+            item("touch_toggle", t("Touchscreen"), on),
+            &mut device_group,
+            &mut more_items,
+        );
     }
 
     if devices::is_spatial_audio_supported() && is_item_visible("sound") {
         let sp = devices::is_spatial_audio();
-        device_group.push(TrayEntry::Submenu {
-            key: "sub_snd",
-            label: t("Sound"),
-            items: vec![
-                item("snd_spatial", t("Spatial"), sp == Some(true)),
-                item("snd_stereo", t("Stereo"), sp == Some(false)),
-            ],
-        });
+        push_placed(
+            "sound",
+            TrayEntry::Submenu {
+                key: "sub_snd",
+                label: t("Sound"),
+                items: vec![
+                    item("snd_spatial", t("Spatial"), sp == Some(true)),
+                    item("snd_stereo", t("Stereo"), sp == Some(false)),
+                ],
+            },
+            &mut device_group,
+            &mut more_items,
+        );
     }
     if !device_group.is_empty() {
         groups.push(device_group);
@@ -345,55 +507,70 @@ pub fn collect_entries() -> Vec<TrayEntry> {
     // Group 3: Utilities
     let mut util_group: Vec<TrayEntry> = Vec::new();
     if is_item_visible("keep_awake") {
-        util_group.push(TrayEntry::Submenu {
-            key: "sub_ka",
-            label: t("Keep awake"),
-            items: vec![
-                item("ka_off", t("Off"), !ka.active),
-                item(
-                    "ka_30",
-                    t("30 minutes"),
-                    ka.active && !ka.remote_mode && ka.chosen_minutes == Some(30),
-                ),
-                item(
-                    "ka_60",
-                    t("1 hour"),
-                    ka.active && !ka.remote_mode && ka.chosen_minutes == Some(60),
-                ),
-                item(
-                    "ka_120",
-                    t("2 hours"),
-                    ka.active && !ka.remote_mode && ka.chosen_minutes == Some(120),
-                ),
-                item(
-                    "ka_240",
-                    t("4 hours"),
-                    ka.active && !ka.remote_mode && ka.chosen_minutes == Some(240),
-                ),
-                item(
-                    "ka_indef",
-                    t("Until turned off"),
-                    ka.active && !ka.remote_mode && ka.chosen_minutes.is_none(),
-                ),
-                TrayEntry::Separator("sep_ka"),
-                item("ka_remote", t("Remote mode"), ka.remote_mode),
-            ],
-        });
+        push_placed(
+            "keep_awake",
+            TrayEntry::Submenu {
+                key: "sub_ka",
+                label: t("Keep awake"),
+                items: vec![
+                    item("ka_off", t("Off"), !ka.active),
+                    item(
+                        "ka_30",
+                        t("30 minutes"),
+                        ka.active && !ka.remote_mode && ka.chosen_minutes == Some(30),
+                    ),
+                    item(
+                        "ka_60",
+                        t("1 hour"),
+                        ka.active && !ka.remote_mode && ka.chosen_minutes == Some(60),
+                    ),
+                    item(
+                        "ka_120",
+                        t("2 hours"),
+                        ka.active && !ka.remote_mode && ka.chosen_minutes == Some(120),
+                    ),
+                    item(
+                        "ka_240",
+                        t("4 hours"),
+                        ka.active && !ka.remote_mode && ka.chosen_minutes == Some(240),
+                    ),
+                    item(
+                        "ka_indef",
+                        t("Until turned off"),
+                        ka.active && !ka.remote_mode && ka.chosen_minutes.is_none(),
+                    ),
+                    TrayEntry::Separator("sep_ka"),
+                    item("ka_remote", t("Remote mode"), ka.remote_mode),
+                ],
+            },
+            &mut util_group,
+            &mut more_items,
+        );
     }
 
     if is_item_visible("clipboard") {
-        util_group.push(TrayEntry::Submenu {
-            key: "sub_cb",
-            label: t("Clipboard"),
-            items: vec![
-                item("cb_open", t("Open sidebar (Ctrl+Alt+V)"), false),
-                item("cb_clear", t("Clear history"), false),
-            ],
-        });
+        push_placed(
+            "clipboard",
+            TrayEntry::Submenu {
+                key: "sub_cb",
+                label: t("Clipboard"),
+                items: vec![
+                    item("cb_open", t("Open sidebar (Ctrl+Alt+V)"), false),
+                    item("cb_clear", t("Clear history"), false),
+                ],
+            },
+            &mut util_group,
+            &mut more_items,
+        );
     }
 
     if is_item_visible("drivers") {
-        util_group.push(item("drivers", t("Drivers"), false));
+        push_placed(
+            "drivers",
+            item("drivers", t("Drivers"), false),
+            &mut util_group,
+            &mut more_items,
+        );
     }
     if !util_group.is_empty() {
         groups.push(util_group);
@@ -408,8 +585,17 @@ pub fn collect_entries() -> Vec<TrayEntry> {
         entries.extend(group);
     }
 
+    if !more_items.is_empty() {
+        entries.push(TrayEntry::Separator("sep_more"));
+        entries.push(TrayEntry::Submenu {
+            key: "sub_more",
+            label: t("More settings"),
+            items: more_items,
+        });
+    }
+
     entries.push(TrayEntry::Separator("sep_bot"));
-    if is_item_visible("startup") {
+    if item_placement("startup") == TrayPlacement::Main {
         entries.push(item("startup", t("Start with Windows"), autostart::is_enabled()));
     }
     entries.push(item("exit", t("Exit"), false));

@@ -2,6 +2,38 @@
 
 All notable changes to **H-Super** will be documented in this file.
 
+## [1.1.0] - 2026-12-07
+
+### Added
+- **Passive dGPU sleep detection without waking NVIDIA RTX**: reads `DEVPKEY_Device_PowerData` (`CM_POWER_DATA`) via SetupAPI/CfgMgr32 before touching `nvml.dll`, showing *Sleeping* in the UI instead of waking an idle discrete GPU.
+- **New BIOS hardware controls**:
+  - **Power on when opening lid** (`GPLO`/`SPLO` `0x06 0x1E`/`0x06 0x1D`, auto-hidden when unsupported).
+  - **Charge Turbo** (`0x06 0x34`/`0x06 0x33`, auto-hidden when unsupported).
+  - **BIOS Power Unlock** (`0x04 0x0F`).
+- **CPU, iGPU & Battery autonomy tuning (`powrprof.dll`)**:
+  - **CPU Turbo Boost** modes: *Full*, *Gaming (≤ 3.6 GHz)*, *Efficient*, and *Off*.
+  - **Integrated GPU (iGPU) power mode**: *Max battery*, *Balanced*, and *Max performance* (Intel & AMD).
+  - **Sleep protection (`S0 → S4` hibernate on battery)** (*Off / 30 min / 1 h / 2 h*) and **Windows Battery Saver threshold** (*Off / 20% / 30% / Always*).
+  - **Extended Battery Auto-Saver**: automatically disables CPU Turbo Boost and/or dims screen brightness (`-15% / -20% / -30%` via native WMI) on battery and restores previous settings on AC.
+- **Display & Screen tools**:
+  - **Windows Dynamic Refresh Rate (DRR)** (`DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE`) and **Adaptive brightness (ALS)** toggles.
+  - **Shooter Shadow Boost** (*Off / Soft / Strong* monotonic 1D GDI gamma ramp with automatic baseline restoration).
+  - **Per-User WCS `.icc` / `.icm` color profiles** via `mscms.dll` (works on Intel, AMD, and NVIDIA without `ControlLib.dll`).
+  - **Black curtain** (0% brightness fullscreen blackout without sleep, exit on any key/click) and **External display only** mode (also bindable to `Fn+F10–F12`).
+- **Smart Keyboard Backlight**: auto-off on screen lock (`Win+L` via `WM_WTSSESSION_CHANGE`) and low battery (`≤ 20%`), with automatic restore.
+- **App Auto-Profiles (`.exe`)**: zero-polling `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` rules to automatically switch power mode, Gaming Turbo, and refresh rate per game/app and restore on exit.
+- **Fan Noise Diagnostics**: one-click check for awake dGPU on battery, high `PROCTHROTTLEMIN`, disabled `PCIe ASPM`, background CPU load/temps, and Charge Turbo, with 1-click fixes.
+- **PC Manager Compatibility mode & Installer option**:
+  - Added *Full control / Auto (coexist with PC Manager) / Always yield Fn/OSD* mode so users can keep Honor Connect / Huawei Share without duplicate hotkeys/OSD.
+  - Added *"Disable PC Manager and OEM OSD services"* toggle in the Setup/Update wizard and optional 3rd CLI arg `--install <start>,<rec>,<disable_oem>`.
+- **3-way Tray Menu Constructor with child submenu**: place each tray module in *Main*, *More* (collapsible submenu), or *Hidden*, plus quick tray controls for CPU Turbo Boost, Shadow boost, Black curtain, and External display only.
+- **Service tools & 1-click SHA-256 updater**:
+  - Added *Disable all background activity*, *Reset graphics driver (`Win+Ctrl+Shift+B`)*, and *Reboot to UEFI firmware* in *Settings -> Service tools*.
+  - Added 1-click *Install update* with built-in FIPS 180-4 SHA-256 verification against `SHA256SUMS.txt`.
+
+### Fixed
+- **GitHub API `HTTP 403` rate-limit bypass**: update checks and 1-click downloads now automatically fall back to `https://github.com/gregsuper/H-Super/releases/latest` when `api.github.com` returns `HTTP 403`.
+
 ## [1.0.4] - 2026-12-05
 
 ### Fixed

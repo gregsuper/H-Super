@@ -123,6 +123,9 @@ where
 {
     let cb = std::sync::Arc::new(on_state_change);
     wmi::watch_oem_wmi_events(move |code| {
+        if crate::features::pc_manager_compat::should_yield_hotkeys() {
+            return;
+        }
         match code {
             PRESS_MIC if should_handle(PRESS_MIC, 80) => {
                 if let Ok(muted) = win32::toggle_default_mic_mute() {
@@ -361,6 +364,15 @@ fn resolve_action_target<'a>(action: &str, custom_command: Option<&'a str>) -> O
 }
 
 pub fn run_binding(action: &str, custom_command: Option<&str>) {
+    if action.eq_ignore_ascii_case("blackcurtain") {
+        display::show_black_curtain();
+        return;
+    }
+    if action.eq_ignore_ascii_case("externalonly") {
+        let next = !display::is_external_only_active();
+        let _ = display::set_external_only(next);
+        return;
+    }
     if action.eq_ignore_ascii_case("clipboardsidebar") {
         if let Some(cb) = CLIPBOARD_TOGGLE.get() {
             cb();

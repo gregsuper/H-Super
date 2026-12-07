@@ -5,7 +5,7 @@
 # H-Super
 
 **A tiny, fast alternative to HONOR & HUAWEI PC Manager.**<br>
-One ~2.7 MB exe in English, Russian, and Simplified Chinese. No background services, no telemetry, no ads, ~0.2 MB working set in the tray.
+One ~2.8 MB exe in English, Russian, and Simplified Chinese. No background services, no telemetry, no ads, ~0.2 MB working set in the tray.
 
 [![License: GPL v3](https://img.shields.io/badge/license-GPL%20v3-0b7a6b?style=flat-square)](LICENSE)
 ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=flat-square)
@@ -27,7 +27,7 @@ One ~2.7 MB exe in English, Russian, and Simplified Chinese. No background servi
 - **Private:** no telemetry, no accounts, no ads, no silent auto-updater. Network requests happen only when you check for driver updates or enable the optional weekly GitHub release check.
 - **Speaks your language:** English, Russian (`ru`), and Simplified Chinese (`zh`), following Windows or your choice in Settings.
 - **Self-healing:** detects missing admin rights or missing OEM WMI driver (`HnOsd`/`HwOsd`), re-applies BIOS/EC settings after sleep/hibernate resume, logs panics and shutdowns, and adapts UI controls to your laptop's actual BIOS capabilities.
-- **Tested:** 80 automated unit tests (covering BIOS encoding, fan curves, NVAPI/NVML/battery/Wi-Fi ABI layouts, OEM service & download/authenticode safety filters, diagnostics privacy, i18n key parity, and semver update checks) plus a built-in `--self-test` mode.
+- **Tested:** 92 automated unit tests (covering BIOS encoding, fan curves, NVAPI/NVML/battery/Wi-Fi ABI layouts, dGPU `D0`/`D3cold` power state parsing, CPU Turbo/iGPU/shadow boost curves, OEM service & download/authenticode safety filters, diagnostics privacy, i18n key parity, and SHA-256/semver update checks) plus a built-in `--self-test` mode.
 
 ## Why
 
@@ -36,34 +36,37 @@ HONOR and HUAWEI PC Manager wrap a handful of useful hardware switches in multip
 ## Features
 
 **Battery & Power**
-- Hardware EC charge limit presets: **Home** (40–70%), **Office** (70–90%), **Travel** (95–100%), or **Off** (0–100%).
+- Hardware EC charge limit presets: **Home** (40–70%), **Office** (70–90%), **Travel** (95–100%), or **Off** (0–100%), plus **Charge Turbo** (`0x06 0x34/0x33`) on supported models.
 - **Charge to 100% once** for a trip: automatically restores your chosen charge limit once full or unplugged.
 - Live battery wattage, wear/health vs design capacity, cycle count, charge ETA to the active limit, charger wattage detection, and one-click native Windows battery report.
-- Performance modes: **Balanced**, **Performance**, and **Hunter** (automatically hidden on models without dGPU/Hunter support), with clear status hints when unavailable (on battery, <20%, or charger <90 W).
+- Performance modes: **Balanced**, **Performance**, and **Hunter** (automatically hidden on models without dGPU/Hunter support), **CPU Turbo Boost** (*Full / Gaming ≤ 3.6 GHz / Efficient / Off*), **iGPU power mode** (Intel/AMD), and **BIOS Power Unlock** (`0x04 0x0F`).
+- **Sleep protection (`S0 → S4` hibernate on battery)**, **Windows Battery Saver threshold**, **Extended Battery Auto-Saver** (auto Turbo off + screen dimming on battery), and **App Auto-Profiles (`.exe`)**.
 
 **Graphics & Cooling** *(on supported models)*
-- **GPU MUX** switching (Hybrid / Discrete) with reboot prompt.
+- **GPU MUX** switching (Hybrid / Discrete) with reboot prompt, plus passive **dGPU sleep detection** (never wakes an idle NVIDIA GPU while polling telemetry).
 - Live **NVIDIA NVML** GPU power (W) and clock (MHz) readout.
 - **NVAPI** controls: Core / Memory clock offsets, global FPS limit, and NVIDIA power management mode.
-- **Custom CPU & GPU fan curves** with built-in safe presets and monotonic validation, **Full-speed cooling**, and **Fan dust cleaning** (auto-dimmed when unsupported by BIOS).
+- **Custom CPU & GPU fan curves** with built-in safe presets and monotonic validation, **Full-speed cooling**, **Fan dust cleaning**, and **Fan noise diagnostics** with 1-click fixes.
 
 **Display**
-- Refresh rate selector (e.g. 165 / 120 / 100 / 75 / 60 Hz) and **Auto** mode (fastest on AC, 60 Hz on battery).
-- Color profiles & white balance via Intel `ControlLib.dll` (automatically dimmed when running on a discrete GPU or when `ControlLib.dll` is absent).
+- Refresh rate selector (e.g. 165 / 120 / 100 / 75 / 60 Hz), **Auto** mode (fastest on AC, 60 Hz on battery), **Windows Dynamic Refresh Rate (DRR)**, and **Adaptive brightness (ALS)**.
+- Color profiles & white balance via Intel `ControlLib.dll`, plus **Per-User WCS `.icc`/`.icm` profiles** (works on Intel/AMD/NVIDIA) and **Shooter Shadow Boost** (*Off / Soft / Strong*).
+- **Black curtain** (0% brightness blackout without sleep) and **External display only** toggle.
 
 **Keyboard, Touchpad & Hotkeys**
-- Keyboard backlight levels (**Off**, **Dim**, **Bright**, **Auto**), idle timeout, and night schedule. Automatically falls back to legacy Huawei `\GLIV`/`\SLIV` (`02 06`/`02 07`) and detects EC-only hardware `F3` models (`HBB-WX9`), dimming software controls and hiding unused tiles.
-- **Fn lock** (standard F-keys vs media keys) and custom actions for **F10**, **F11**, and **F12** (with legacy model detection and auto-unlock on live WMI events).
+- Keyboard backlight levels (**Off**, **Dim**, **Bright**, **Auto**), idle timeout, night schedule, and **Smart backlight** (auto-off on `Win+L` lock screen and `≤ 20%` battery). Automatically falls back to legacy Huawei `\GLIV`/`\SLIV` (`02 06`/`02 07`) and detects EC-only hardware `F3` models (`HBB-WX9`), dimming software controls and hiding unused tiles.
+- **Fn lock** (standard F-keys vs media keys) and custom actions for **F10**, **F11**, and **F12** (including Black curtain & External display only, with legacy model detection and auto-unlock on live WMI events).
 - **F7** system-wide microphone mute + LED, **F8** camera privacy switch (even during active calls), **F9** native Wi-Fi toggle, **Fn+R** refresh rate cycle, and **Win-key lock** OSD.
 - **Touchpad**: BIOS toggle with automatic locale-independent HID PnP fallback (`HID_DEVICE_UP:000D_U:0005`), vibration strength, press sensitivity, left-edge brightness / right-edge volume swipes, and knuckle double-tap screenshot.
 
 **System, Appearance & Maintenance**
 - **Appearance**: **System**, **Light**, and **Dark** themes with **Mica**, **Acrylic**, or **None** (solid) window backdrop — reflected across the main window, setup wizard, clipboard sidebar, and Direct2D OSD.
-- **Two tray menu styles & customization**: Switch between the modern **WinUI** tray menu and the **Classic Win32** context menu, and toggle individual tray items on/off to keep only what you use.
-- **Keep Awake** timer (30 min to 4 hours or indefinite, optional screen-on and Remote lid-closed mode).
+- **Two tray menu styles & 3-way constructor**: Switch between the modern **WinUI** tray menu and the **Classic Win32** context menu, and place each module in **Main**, **More** (collapsible submenu), or **Hidden**.
+- **PC Manager Compatibility mode**: optionally keep HONOR/HUAWEI PC Manager running (preserving Honor Connect / Huawei Share) without duplicate Fn/OSD triggers.
+- **BIOS Lid Power On** (`GPLO`/`SPLO`), **Keep Awake** timer (30 min to 4 hours or indefinite, optional screen-on and Remote lid-closed mode), **Disable all background activity**, **Reset graphics driver (`Win+Ctrl+Shift+B`)**, and **Reboot to UEFI**.
 - **Custom Clipboard History Sidebar (`Ctrl+Alt+V`)**: Built-in slide-out Direct2D sidebar for both **text and images** (native DIB thumbnail decoding, deduplication, bounded 16 MB image cache, one-click restore, and Acrylic/Mica backdrop).
 - **Drivers**: check official HONOR/HUAWEI driver & BIOS catalogs (verified via HTTPS + `WinVerifyTrust` Authenticode signature), and back up or restore installed third-party drivers.
-- **Settings & Maintenance**: export/import settings backup, one-click **Copy diagnostics** (no serial numbers), weekly GitHub release check, and clean uninstaller.
+- **Settings & Maintenance**: export/import settings backup, one-click **Copy diagnostics** (no serial numbers), weekly GitHub release check (with `HTTP 403` rate-limit bypass) + **1-click SHA-256 verified update**, and clean uninstaller.
 
 ## Popups
 
@@ -90,7 +93,7 @@ Requires Windows 10 or Windows 11 (x64) on an HONOR MagicBook or HUAWEI MateBook
 
 H-Super installs to `C:\Program Files\HSuper\HSuper.exe`, creates a Start Menu shortcut and elevated Task Scheduler entry (so it launches in the tray at sign-in without UAC prompts), and disables conflicting HONOR/HUAWEI PC Manager and OEM OSD services/tasks.
 
-> **Note on HONOR Connect / Huawei Share:** Because installation disables PC Manager background services (`MBAMainService`, `HwPCCoreService`, `OSDServer`, etc.) so they do not override hotkeys and OSD, ecosystem features such as Honor Connect, Huawei Share, or Multi-Screen Collaboration will be inactive while H-Super is installed. Uninstalling H-Super re-enables the recorded OEM services (some models may require reinstalling PC Manager).
+> **Note on HONOR Connect / Huawei Share:** By default, installation disables PC Manager background services (`MBAMainService`, `HwPCCoreService`, `OSDServer`, etc.) for full control over hotkeys and OSD. If you want to keep Honor Connect, Huawei Share, or Multi-Screen Collaboration active, uncheck **Disable PC Manager and OEM OSD services** in the setup wizard — H-Super will leave OEM services untouched and automatically enable **Auto** compatibility mode. Uninstalling H-Super re-enables any OEM services disabled during installation.
 
 - **To update:** download a newer `HSuper.exe`, run it, and click **Update** — all settings are preserved.
 - **To uninstall:** open **H-Super -> Settings -> Uninstall** or Windows **Settings -> Apps -> H-Super**. You can optionally keep your settings or reset the charge limit to 100%; OEM services disabled during installation are re-enabled automatically.
@@ -98,8 +101,8 @@ H-Super installs to `C:\Program Files\HSuper\HSuper.exe`, creates a Start Menu s
 For scripts and automation (exit code `0` on success):
 
 ```powershell
-# Install (start_with_windows=1, recommended=1)
-.\HSuper.exe --install 1,1
+# Install (start_with_windows=1, recommended=1, disable_oem_services=1)
+.\HSuper.exe --install 1,1,1
 
 # Uninstall (keep_settings=0, reset_charge_limit=0)
 & "C:\Program Files\HSuper\HSuper.exe" --uninstall 0,0

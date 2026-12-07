@@ -255,6 +255,71 @@ pub fn apply_idle_timeout(seconds: u16) -> Result<(), String> {
     Ok(())
 }
 
+// ---- Smart Keyboard Backlight (Win+L lock & low battery < 20%) ----
+
+pub fn is_off_on_lock() -> bool {
+    registry::read_hkcu_flag(H_SUPER_KEY, "Light.OffOnLock").unwrap_or(false)
+}
+
+pub fn set_off_on_lock(enabled: bool) -> Result<(), String> {
+    registry::write_hkcu_flag(H_SUPER_KEY, "Light.OffOnLock", Some(enabled))
+}
+
+pub fn is_off_on_low_battery() -> bool {
+    registry::read_hkcu_flag(H_SUPER_KEY, "Light.OffOnLowBattery").unwrap_or(false)
+}
+
+pub fn set_off_on_low_battery(enabled: bool) -> Result<(), String> {
+    registry::write_hkcu_flag(H_SUPER_KEY, "Light.OffOnLowBattery", Some(enabled))
+}
+
+/// Turns keyboard backlight off when the Windows session locks (`Win+L`) and restores it on unlock.
+pub fn on_session_lock_change(locked: bool) {
+    if !is_supported() || !is_off_on_lock() {
+        return;
+    }
+    if locked {
+        let cur = read_effective_mode()
+            .or_else(|| registry::read_hkcu_string(H_SUPER_KEY, "Light.Current"))
+            .unwrap_or_else(|| "Off".into());
+        if cur != "Off" {
+            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.BeforeLock", Some(&cur));
+            let _ = apply_mode("Off");
+        }
+    } else if let Some(prev) = registry::read_hkcu_string(H_SUPER_KEY, "Light.BeforeLock") {
+        let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.BeforeLock", None);
+        if prev != "Off" {
+            let _ = apply_mode(&prev);
+        }
+    }
+}
+
+/// Turns keyboard backlight off when battery drops to <= 20% on DC, restoring when plugged in or >= 25%.
+pub fn on_battery_level_check(plugged_in: bool, pct: u8) {
+    if !is_supported() || !is_off_on_low_battery() {
+        return;
+    }
+    let active = registry::read_hkcu_flag(H_SUPER_KEY, "Light.LowBattActive").unwrap_or(false);
+    if !plugged_in && pct <= 20 && !active {
+        let cur = read_effective_mode()
+            .or_else(|| registry::read_hkcu_string(H_SUPER_KEY, "Light.Current"))
+            .unwrap_or_else(|| "Off".into());
+        if cur != "Off" {
+            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.BeforeLowBatt", Some(&cur));
+            let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Light.LowBattActive", Some(true));
+            let _ = apply_mode("Off");
+        }
+    } else if active && (plugged_in || pct >= 25) {
+        let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Light.LowBattActive", Some(false));
+        if let Some(prev) = registry::read_hkcu_string(H_SUPER_KEY, "Light.BeforeLowBatt") {
+            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.BeforeLowBatt", None);
+            if prev != "Off" {
+                let _ = apply_mode(&prev);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

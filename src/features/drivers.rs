@@ -92,6 +92,10 @@ pub fn winhttp_get_text_public(url: &str) -> Result<String, String> {
     winhttp_get_bytes(url).map(|b| String::from_utf8_lossy(&b).to_string())
 }
 
+pub fn winhttp_get_bytes_public(url: &str) -> Result<Vec<u8>, String> {
+    winhttp_get_bytes(url)
+}
+
 fn curl_get(url: &str) -> Result<String, String> {
     winhttp_get_bytes(url).map(|b| String::from_utf8_lossy(&b).to_string())
 }

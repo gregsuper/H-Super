@@ -37,6 +37,8 @@ const HOTKEY_IDS: &[(&str, &str)] = &[
     ("ClipboardSidebar", "Clipboard sidebar"),
     ("Settings", "Windows Settings"),
     ("Explorer", "File Explorer"),
+    ("BlackCurtain", "Black curtain"),
+    ("ExternalOnly", "External display only"),
 ];
 
 #[derive(Clone, PartialEq)]
@@ -68,8 +70,28 @@ pub enum MainMsg {
     ChargePresetDone { preset: &'static str, res: Result<(), String> },
     ToggleChargeOnce(bool),
     ChargeOnceDone(Result<(), String>),
+    ToggleChargeTurbo(bool),
     OpenBatteryReport,
     BatteryReportDone(Result<(), String>),
+    // Power tuning (CPU Turbo Boost, S0->S4 sleep, Battery Saver, Battery Auto-Saver)
+    CpuTurboMode(&'static str),
+    IgpuMode(&'static str),
+    TogglePowerUnlock(bool),
+    ToggleAdaptiveBrightness(bool),
+    SleepHibernateDc(u32),
+    BatterySaverThreshold(u32),
+    ToggleAutoSaver(bool),
+    ToggleAutoSaverTurbo(bool),
+    AutoSaverDimDelta(u32),
+    // App Auto-Profiles
+    ToggleAppProfiles(bool),
+    AddAppProfile,
+    AppProfilePicked(Option<String>),
+    RemoveAppProfile(String),
+    // Fan Noise Diagnostics
+    RunFanDiagnostics,
+    FanDiagnosticsDone(crate::features::fan_diagnostics::FanDiagnosticsReport),
+    ApplyFanDiagFix(String),
     // Keyboard
     KbLight(&'static str),
     KbTimeout(&'static str),
@@ -77,6 +99,8 @@ pub enum MainMsg {
     KbScheduleStart(Option<usize>),
     KbScheduleEnd(Option<usize>),
     KbScheduleLevel(&'static str),
+    ToggleKbOffOnLock(bool),
+    ToggleKbOffOnLowBattery(bool),
     // Fn & Hotkeys
     FnMode(&'static str),
     HotkeySelect { key: &'static str, action: &'static str },
@@ -94,6 +118,13 @@ pub enum MainMsg {
     DisplayRateHz(Option<u32>),
     ColorMode(&'static str),
     ToggleNativeWhite(bool),
+    ToggleExternalOnly(bool),
+    ShowBlackCurtain,
+    ToggleDrr(bool),
+    ShadowBoost(&'static str),
+    PickIccProfile,
+    IccProfilePicked(Option<String>),
+    ResetIccProfile,
     // Power mode
     PerfMode(&'static str),
     WinPowerMode(&'static str),
@@ -138,6 +169,12 @@ pub enum MainMsg {
     ToggleWifi(bool),
     ToggleOsdEnabled(bool),
     ToggleVbs(bool),
+    ToggleLidPowerOn(bool),
+    PcManagerCompatMode(&'static str),
+    RebootToUefi,
+    ResetGpuDriver,
+    InstallUpdateNow,
+    InstallUpdateDone(Result<String, String>),
     BackupSettingsPicked(Option<String>),
     RestoreSettingsPicked(Option<String>),
     LangSelect(&'static str),
@@ -146,6 +183,8 @@ pub enum MainMsg {
     TrayMenuStyle(&'static str),
     OpenTrayCustomize(bool),
     ToggleTrayItem { id: &'static str, visible: bool },
+    SetTrayPlacement { id: &'static str, placement: crate::ui::tray_menu::TrayPlacement },
+    DisableAllBackground,
     ToggleStartup(bool),
     BackupSettings,
     RestoreSettings,
@@ -176,6 +215,9 @@ pub struct MainWindow {
     tray_customize_open: bool,
     update_status: Option<String>,
     update_url: Option<String>,
+    update_installing: bool,
+    fan_diag_loading: bool,
+    fan_diag_report: Option<crate::features::fan_diagnostics::FanDiagnosticsReport>,
 }
 
 impl Drop for MainWindow {
@@ -226,6 +268,9 @@ impl Component for MainWindow {
             tray_customize_open: false,
             update_status,
             update_url,
+            update_installing: false,
+            fan_diag_loading: false,
+            fan_diag_report: None,
         };
         if this.page == "drivers" {
             this.start_drivers(ctx);
@@ -818,6 +863,102 @@ impl Component for MainWindow {
                 crate::ui::tray_menu::set_item_visible(id, visible);
                 self.refresh(ctx);
             }
+            MainMsg::SetTrayPlacement { id, placement } => {
+                crate::ui::tray_menu::set_item_placement(id, placement);
+                self.refresh(ctx);
+            }
+            MainMsg::DisableAllBackground => {
+                let _ = crate::features::clipboard::set_enabled(false);
+                let _ = crate::features::app_profiles::set_enabled(false);
+                schedule::set_enabled(false);
+                let _ = crate::features::keyboard_light::set_off_on_lock(false);
+                let _ = crate::features::keyboard_light::set_off_on_low_battery(false);
+                let _ = crate::features::power_tuning::set_auto_saver(false, false, 0);
+                let _ = display::set_auto_rate(false);
+                self.error = None;
+                self.info = Some(t("All background triggers disabled. Hardware settings stay manual."));
+                self.refresh(ctx);
+            }
+            MainMsg::ToggleKbOffOnLock(on) => {
+                if let Err(e) = crate::features::keyboard_light::set_off_on_lock(on) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::ToggleKbOffOnLowBattery(on) => {
+                if let Err(e) = crate::features::keyboard_light::set_off_on_low_battery(on) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::TogglePowerUnlock(on) => {
+                let val = if on { "true" } else { "false" };
+                self.run_priv("power-unlock", val, ctx);
+            }
+            MainMsg::IgpuMode(mode) => {
+                if let Err(e) = crate::features::power_tuning::set_igpu_mode(mode) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::ToggleAdaptiveBrightness(on) => {
+                if let Err(e) = crate::features::power_tuning::set_adaptive_brightness(on) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::ToggleDrr(on) => {
+                if let Err(e) = display::set_drr_enabled(on) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::ShadowBoost(level) => {
+                if let Err(e) = display::set_shadow_boost(level) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::PickIccProfile => {
+                let title = t("Choose color profile (.icc / .icm)");
+                let done = ctx.completion();
+                std::thread::spawn(move || {
+                    let path = win32::pick_icc_file(&title);
+                    let _ = done.complete(MainMsg::IccProfilePicked(path));
+                });
+            }
+            MainMsg::IccProfilePicked(path) => {
+                if let Some(p) = path {
+                    match display::apply_custom_icc_profile(&p) {
+                        Ok(name) => {
+                            self.error = None;
+                            self.info = Some(tf("Color profile applied: {0}", &[&name]));
+                            self.refresh(ctx);
+                        }
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+            }
+            MainMsg::ResetIccProfile => {
+                if let Err(e) = display::reset_custom_icc_profile() {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
             MainMsg::ToggleStartup(on) => {
                 if win32::is_elevated() {
                     let _ = autostart::set_enabled(on);
@@ -956,6 +1097,208 @@ impl Component for MainWindow {
             MainMsg::OpenUpdateRelease => {
                 if let Some(url) = &self.update_url {
                     crate::maintenance::updater::open_url(url);
+                }
+            }
+            MainMsg::InstallUpdateNow => {
+                if !self.update_installing {
+                    self.update_installing = true;
+                    self.error = None;
+                    self.info = Some(t("Downloading and verifying update…"));
+                    let done = ctx.completion();
+                    std::thread::spawn(move || {
+                        let res = crate::maintenance::updater::download_and_apply_update();
+                        let _ = done.complete(MainMsg::InstallUpdateDone(res));
+                    });
+                }
+            }
+            MainMsg::InstallUpdateDone(res) => {
+                self.update_installing = false;
+                match res {
+                    Ok(tag) => {
+                        self.error = None;
+                        self.info = Some(tf("Installer launched for {0}.", &[&tag]));
+                    }
+                    Err(e) => {
+                        self.info = None;
+                        self.error = Some(e);
+                    }
+                }
+            }
+            MainMsg::ToggleChargeTurbo(on) => {
+                let val = if on { "true" } else { "false" };
+                self.run_priv("charge-turbo", val, ctx);
+            }
+            MainMsg::ToggleLidPowerOn(on) => {
+                let val = if on { "true" } else { "false" };
+                self.run_priv("lid-power-on", val, ctx);
+            }
+            MainMsg::RebootToUefi => {
+                self.run_priv("reboot-uefi", "true", ctx);
+            }
+            MainMsg::ResetGpuDriver => {
+                if let Err(e) = win32::reset_gpu_driver() {
+                    self.error = Some(e);
+                } else {
+                    self.info = Some(t("Graphics driver reset triggered (Win+Ctrl+Shift+B)."));
+                }
+            }
+            MainMsg::CpuTurboMode(mode) => {
+                if let Err(e) = crate::features::power_tuning::set_turbo_mode(mode) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::SleepHibernateDc(secs) => {
+                if let Err(e) = crate::features::power_tuning::set_sleep_hibernate_dc_secs(secs) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::BatterySaverThreshold(pct) => {
+                if let Err(e) = crate::features::power_tuning::set_battery_saver_threshold(pct) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::ToggleAutoSaver(on) => {
+                let pt = &self.snap.power_tuning;
+                if let Err(e) = crate::features::power_tuning::set_auto_saver(
+                    on,
+                    pt.auto_saver_disable_turbo,
+                    pt.auto_saver_dim_delta,
+                ) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::ToggleAutoSaverTurbo(on) => {
+                let pt = &self.snap.power_tuning;
+                if let Err(e) = crate::features::power_tuning::set_auto_saver(
+                    pt.auto_saver_enabled,
+                    on,
+                    pt.auto_saver_dim_delta,
+                ) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::AutoSaverDimDelta(delta) => {
+                let pt = &self.snap.power_tuning;
+                if let Err(e) = crate::features::power_tuning::set_auto_saver(
+                    pt.auto_saver_enabled,
+                    pt.auto_saver_disable_turbo,
+                    delta,
+                ) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::ToggleExternalOnly(on) => {
+                if let Err(e) = display::set_external_only(on) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::ShowBlackCurtain => {
+                display::show_black_curtain();
+            }
+            MainMsg::ToggleAppProfiles(on) => {
+                if let Err(e) = crate::features::app_profiles::set_enabled(on) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::AddAppProfile => {
+                let title = t("Choose a game or app (.exe)");
+                let done = ctx.completion();
+                std::thread::spawn(move || {
+                    let path = win32::pick_program_file(&title);
+                    let _ = done.complete(MainMsg::AppProfilePicked(path));
+                });
+            }
+            MainMsg::AppProfilePicked(path) => {
+                if let Some(p) = path {
+                    let highest_hz = self.snap.display.info.as_ref().map(|i| i.highest_hz);
+                    let perf = if self.snap.performance.hunter_supported {
+                        Some("Hunter".to_string())
+                    } else if self.snap.performance.honor_supported {
+                        Some("Performance".to_string())
+                    } else {
+                        None
+                    };
+                    let rule = crate::features::app_profiles::AppProfileRule {
+                        exe_name: p,
+                        performance_mode: perf,
+                        turbo_mode: Some("gaming".into()),
+                        refresh_hz: highest_hz,
+                        color_mode: None,
+                    };
+                    if let Err(e) = crate::features::app_profiles::upsert_rule(rule) {
+                        self.error = Some(e);
+                    } else {
+                        self.error = None;
+                        self.refresh(ctx);
+                    }
+                }
+            }
+            MainMsg::RemoveAppProfile(exe) => {
+                if let Err(e) = crate::features::app_profiles::remove_rule(&exe) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::PcManagerCompatMode(mode) => {
+                if let Err(e) = crate::features::pc_manager_compat::set_mode(mode) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.refresh(ctx);
+                }
+            }
+            MainMsg::RunFanDiagnostics => {
+                if !self.fan_diag_loading {
+                    self.fan_diag_loading = true;
+                    let done = ctx.completion();
+                    std::thread::spawn(move || {
+                        let rep = crate::features::fan_diagnostics::run_diagnostics();
+                        let _ = done.complete(MainMsg::FanDiagnosticsDone(rep));
+                    });
+                }
+            }
+            MainMsg::FanDiagnosticsDone(rep) => {
+                self.fan_diag_loading = false;
+                self.fan_diag_report = Some(rep);
+            }
+            MainMsg::ApplyFanDiagFix(fix_id) => {
+                if let Err(e) = crate::features::fan_diagnostics::apply_fix(&fix_id) {
+                    self.error = Some(e);
+                } else {
+                    self.error = None;
+                    self.info = Some(t("Fix applied."));
+                    let done = ctx.completion();
+                    std::thread::spawn(move || {
+                        let rep = crate::features::fan_diagnostics::run_diagnostics();
+                        let _ = done.complete(MainMsg::FanDiagnosticsDone(rep));
+                    });
+                    self.refresh(ctx);
                 }
             }
             MainMsg::PrivDone(res) => {
@@ -1639,7 +1982,11 @@ impl MainWindow {
             }
             _ => None,
         };
-        let gpu_temp = s.sensors.gpu_temp_c.map(|g| format!("{g}°C"));
+        let gpu_temp = if s.sensors.dgpu_power_state == "sleeping" {
+            Some(t("Sleeping"))
+        } else {
+            s.sensors.gpu_temp_c.map(|g| format!("{g}°C"))
+        };
         let gpu_parts: Vec<String> = [gpu_temp, fans].into_iter().flatten().collect();
         let gpu_val = if gpu_parts.is_empty() {
             "—".into()
@@ -1931,17 +2278,148 @@ impl MainWindow {
             ));
         }
 
+        let mut charge_extras = vec![toggle_row(
+            None,
+            &t("Charge to 100% once"),
+            Some(&once_desc),
+            s.charge.once,
+            usable_once,
+            c,
+            ctx.callback(MainMsg::ToggleChargeOnce),
+        )];
+        if s.charge.turbo_supported {
+            charge_extras.push(toggle_row(
+                None,
+                &t("Charge Turbo"),
+                Some(&t("Faster charging when supported by BIOS; generates extra heat.")),
+                s.charge.turbo_enabled,
+                true,
+                c,
+                ctx.callback(MainMsg::ToggleChargeTurbo),
+            ));
+        }
+
+        let pt = &s.power_tuning;
+        let sleep_rows = vec![
+            choice_row(
+                &t("Off"),
+                None,
+                pt.sleep_hibernate_dc_secs == 0,
+                c,
+                ctx.message(MainMsg::SleepHibernateDc(0)),
+            ),
+            choice_row(
+                &t("After 30 minutes"),
+                None,
+                pt.sleep_hibernate_dc_secs == 1800,
+                c,
+                ctx.message(MainMsg::SleepHibernateDc(1800)),
+            ),
+            choice_row(
+                &t("After 1 hour"),
+                None,
+                pt.sleep_hibernate_dc_secs == 3600,
+                c,
+                ctx.message(MainMsg::SleepHibernateDc(3600)),
+            ),
+            choice_row(
+                &t("After 2 hours"),
+                None,
+                pt.sleep_hibernate_dc_secs >= 7200,
+                c,
+                ctx.message(MainMsg::SleepHibernateDc(7200)),
+            ),
+        ];
+
+        let saver_thresh_rows = vec![
+            choice_row(
+                &t("Off"),
+                None,
+                pt.battery_saver_threshold == 0,
+                c,
+                ctx.message(MainMsg::BatterySaverThreshold(0)),
+            ),
+            choice_row(
+                "20%",
+                None,
+                pt.battery_saver_threshold == 20,
+                c,
+                ctx.message(MainMsg::BatterySaverThreshold(20)),
+            ),
+            choice_row(
+                "30%",
+                None,
+                pt.battery_saver_threshold == 30,
+                c,
+                ctx.message(MainMsg::BatterySaverThreshold(30)),
+            ),
+            choice_row(
+                &t("Always"),
+                None,
+                pt.battery_saver_threshold >= 100,
+                c,
+                ctx.message(MainMsg::BatterySaverThreshold(100)),
+            ),
+        ];
+
+        let auto_saver_rows = vec![
+            toggle_row(
+                None,
+                &t("Battery Auto-Saver"),
+                Some(&t("Automatically reduces power draw on battery and restores settings on AC.")),
+                pt.auto_saver_enabled,
+                true,
+                c,
+                ctx.callback(MainMsg::ToggleAutoSaver),
+            ),
+            toggle_row(
+                None,
+                &t("Disable CPU Turbo Boost on battery"),
+                None,
+                pt.auto_saver_disable_turbo,
+                pt.auto_saver_enabled,
+                c,
+                ctx.callback(MainMsg::ToggleAutoSaverTurbo),
+            ),
+            choice_row(
+                &t("No brightness reduction"),
+                None,
+                pt.auto_saver_dim_delta == 0,
+                c,
+                ctx.message(MainMsg::AutoSaverDimDelta(0)),
+            ),
+            choice_row(
+                &t("Dim screen by 15%"),
+                None,
+                pt.auto_saver_dim_delta == 15,
+                c,
+                ctx.message(MainMsg::AutoSaverDimDelta(15)),
+            ),
+            choice_row(
+                &t("Dim screen by 20%"),
+                None,
+                pt.auto_saver_dim_delta == 20,
+                c,
+                ctx.message(MainMsg::AutoSaverDimDelta(20)),
+            ),
+            choice_row(
+                &t("Dim screen by 30%"),
+                None,
+                pt.auto_saver_dim_delta >= 30,
+                c,
+                ctx.message(MainMsg::AutoSaverDimDelta(30)),
+            ),
+        ];
+
         let mut out = vec![
             grouped_card_with_dividers(presets, c),
-            grouped_card(vec![toggle_row(
-                None,
-                &t("Charge to 100% once"),
-                Some(&once_desc),
-                s.charge.once,
-                usable_once,
-                c,
-                ctx.callback(MainMsg::ToggleChargeOnce),
-            )]),
+            grouped_card_with_dividers(charge_extras, c),
+            section_title(&t("Sleep protection (S0 → S4 on battery)")),
+            grouped_card_with_dividers(sleep_rows, c),
+            section_title(&t("Windows Battery Saver threshold")),
+            grouped_card_with_dividers(saver_thresh_rows, c),
+            section_title(&t("Battery Auto-Saver")),
+            grouped_card_with_dividers(auto_saver_rows, c),
             section_title(&t("Battery")),
             grouped_card_with_dividers(bat_rows, c),
         ];
@@ -2035,6 +2513,28 @@ impl MainWindow {
         items.push(dimmed_card(idle_rows, kb.supported, c));
         items.push(section_title(&t("Schedule")));
         items.push(dimmed_card(sched_rows, kb.supported, c));
+        let smart_rows = vec![
+            toggle_row(
+                None,
+                &t("Turn off when screen is locked (Win+L)"),
+                Some(&t("Automatically turns off keyboard backlight on lock and restores it on unlock.")),
+                kb.off_on_lock,
+                kb.supported,
+                c,
+                ctx.callback(MainMsg::ToggleKbOffOnLock),
+            ),
+            toggle_row(
+                None,
+                &t("Turn off on low battery (≤ 20%)"),
+                Some(&t("Saves power when battery drops to 20% or below and restores on AC.")),
+                kb.off_on_low_battery,
+                kb.supported,
+                c,
+                ctx.callback(MainMsg::ToggleKbOffOnLowBattery),
+            ),
+        ];
+        items.push(section_title(&t("Smart backlight")));
+        items.push(dimmed_card(smart_rows, kb.supported, c));
         items
     }
 
@@ -2320,6 +2820,100 @@ impl MainWindow {
             }
         }
 
+        // Screen tools: Black curtain, External-only display, DRR, ALS, Shadow boost, Custom ICC
+        let mut screen_tools = vec![
+            toggle_row(
+                Some("\u{E7F4}"),
+                &t("Windows Dynamic Refresh Rate (DRR)"),
+                Some(&t("Lets Windows dynamically adjust refresh rate between 60 Hz and max Hz.")),
+                d.drr_enabled,
+                true,
+                c,
+                ctx.callback(MainMsg::ToggleDrr),
+            ),
+            toggle_row(
+                Some("\u{E706}"),
+                &t("Adaptive brightness (ALS)"),
+                Some(&t("Adjusts screen brightness automatically using the ambient light sensor.")),
+                self.snap.power_tuning.adaptive_brightness,
+                true,
+                c,
+                ctx.callback(MainMsg::ToggleAdaptiveBrightness),
+            ),
+            action_row(
+                Some("\u{E708}"),
+                &t("Black curtain"),
+                Some(&t("Turns screen black at 0% brightness without sleep. Press any key or click to exit.")),
+                None,
+                c,
+                ctx.message(MainMsg::ShowBlackCurtain),
+            ),
+        ];
+        if d.external_monitor_connected || d.external_only {
+            screen_tools.push(toggle_row(
+                Some("\u{E7F4}"),
+                &t("External display only"),
+                Some(&t("Turns off the built-in laptop panel while an external monitor is connected.")),
+                d.external_only,
+                true,
+                c,
+                ctx.callback(MainMsg::ToggleExternalOnly),
+            ));
+        }
+        out.push(section_title(&t("Screen tools")));
+        out.push(grouped_card_with_dividers(screen_tools, c));
+
+        // Shooter Shadow Boost
+        out.push(section_title(&t("Shadow boost")));
+        out.push(grouped_card_with_dividers(
+            vec![
+                choice_row(
+                    &t("Off"),
+                    None,
+                    d.shadow_boost == "off",
+                    c,
+                    ctx.message(MainMsg::ShadowBoost("off")),
+                ),
+                choice_row(
+                    &t("Soft"),
+                    Some(&t("Gently lifts dark areas in games without washing out bright highlights.")),
+                    d.shadow_boost == "soft",
+                    c,
+                    ctx.message(MainMsg::ShadowBoost("soft")),
+                ),
+                choice_row(
+                    &t("Strong"),
+                    Some(&t("Stronger shadow visibility for dark shooters.")),
+                    d.shadow_boost == "strong",
+                    c,
+                    ctx.message(MainMsg::ShadowBoost("strong")),
+                ),
+            ],
+            c,
+        ));
+
+        // Per-User WCS .icc / .icm color profile (works on Intel/AMD/NVIDIA)
+        let mut icc_rows = vec![action_row(
+            Some("\u{E790}"),
+            &t("Load .icc / .icm profile"),
+            Some(&t("Applies a custom per-user Windows color profile on Intel, AMD or NVIDIA.")),
+            d.custom_icc_name.as_deref(),
+            c,
+            ctx.message(MainMsg::PickIccProfile),
+        )];
+        if d.custom_icc_name.is_some() {
+            icc_rows.push(action_row(
+                Some("\u{E777}"),
+                &t("Remove custom color profile"),
+                None,
+                None,
+                c,
+                ctx.message(MainMsg::ResetIccProfile),
+            ));
+        }
+        out.push(section_title(&t("Custom ICC profile")));
+        out.push(grouped_card_with_dividers(icc_rows, c));
+
         out
     }
 
@@ -2431,6 +3025,137 @@ impl MainWindow {
                 c,
             )]));
         }
+
+        // CPU Turbo Boost (powrprof.dll)
+        let cur_turbo = self.snap.power_tuning.turbo_mode.as_str();
+        out.push(section_title(&t("CPU Turbo Boost")));
+        out.push(grouped_card_with_dividers(
+            vec![
+                choice_row(
+                    &t("Full"),
+                    Some(&t("Unrestricted CPU boost clocks for maximum single-core speed.")),
+                    cur_turbo == "full",
+                    c,
+                    ctx.message(MainMsg::CpuTurboMode("full")),
+                ),
+                choice_row(
+                    &t("Gaming (≤ 3.6 GHz)"),
+                    Some(&t("Caps peak CPU frequency to cut heat and fan noise without hurting game smoothness.")),
+                    cur_turbo == "gaming",
+                    c,
+                    ctx.message(MainMsg::CpuTurboMode("gaming")),
+                ),
+                choice_row(
+                    &t("Efficient"),
+                    Some(&t("Boosts only when needed for cooler, quieter everyday use.")),
+                    cur_turbo == "efficient",
+                    c,
+                    ctx.message(MainMsg::CpuTurboMode("efficient")),
+                ),
+                choice_row(
+                    &t("Off"),
+                    Some(&t("Disables CPU Turbo Boost for lowest temperatures and longest battery life.")),
+                    cur_turbo == "off",
+                    c,
+                    ctx.message(MainMsg::CpuTurboMode("off")),
+                ),
+            ],
+            c,
+        ));
+
+        // Integrated GPU (iGPU) power mode & BIOS Power Unlock
+        let cur_igpu = self.snap.power_tuning.igpu_mode.as_str();
+        out.push(section_title(&t("Integrated GPU (iGPU) power")));
+        out.push(grouped_card_with_dividers(
+            vec![
+                choice_row(
+                    &t("Max battery"),
+                    Some(&t("Keeps Intel/AMD integrated graphics in power-saving mode.")),
+                    cur_igpu == "battery",
+                    c,
+                    ctx.message(MainMsg::IgpuMode("battery")),
+                ),
+                choice_row(
+                    &t("Balanced"),
+                    None,
+                    cur_igpu == "balanced",
+                    c,
+                    ctx.message(MainMsg::IgpuMode("balanced")),
+                ),
+                choice_row(
+                    &t("Max performance"),
+                    Some(&t("Prioritizes iGPU clocks for smoother UI and light gaming.")),
+                    cur_igpu == "performance",
+                    c,
+                    ctx.message(MainMsg::IgpuMode("performance")),
+                ),
+            ],
+            c,
+        ));
+        if self.snap.bios_wmi_available {
+            out.push(grouped_card(vec![toggle_row(
+                Some("\u{E945}"),
+                &t("BIOS Power Unlock"),
+                Some(&t("Unlocks extended BIOS power limits (0x04 0x0F) on supported models.")),
+                self.snap.power_unlock_enabled,
+                true,
+                c,
+                ctx.callback(MainMsg::TogglePowerUnlock),
+            )]));
+        }
+
+        // App Auto-Profiles (.exe)
+        let ap = &self.snap.app_profiles;
+        let mut ap_rows = vec![toggle_row(
+            Some("\u{E7FC}"),
+            &t("App auto-profiles (.exe)"),
+            Some(&t("Automatically switches power mode, Turbo Boost and refresh rate when a chosen game or app is focused.")),
+            ap.enabled,
+            true,
+            c,
+            ctx.callback(MainMsg::ToggleAppProfiles),
+        )];
+        if let Some(ref active) = ap.active_exe {
+            ap_rows.push(info_row(
+                Some("\u{E768}"),
+                &t("Active profile"),
+                None,
+                Some(active),
+                c,
+            ));
+        }
+        for rule in &ap.rules {
+            let mut desc_parts = Vec::new();
+            if let Some(ref pm) = rule.performance_mode {
+                desc_parts.push(pm.clone());
+            }
+            if let Some(ref tb) = rule.turbo_mode {
+                desc_parts.push(format!("Turbo: {tb}"));
+            }
+            if let Some(hz) = rule.refresh_hz {
+                desc_parts.push(format!("{hz} Hz"));
+            }
+            let desc = desc_parts.join(" · ");
+            ap_rows.push(action_row(
+                Some("\u{E74D}"),
+                &rule.exe_name,
+                if desc.is_empty() { None } else { Some(desc.as_str()) },
+                Some(&t("Remove")),
+                c,
+                ctx.message(MainMsg::RemoveAppProfile(rule.exe_name.clone())),
+            ));
+        }
+        ap_rows.push(action_row(
+            Some("\u{E710}"),
+            &t("Add game or app (.exe)"),
+            Some(&t("Applies Gaming Turbo, high performance and max refresh rate while the app is active.")),
+            None,
+            c,
+            ctx.message(MainMsg::AddAppProfile),
+        ));
+        out.push(section_title(&t("App auto-profiles")));
+        out.push(grouped_card_with_dividers(ap_rows, c));
+
         out
     }
 
@@ -2444,11 +3169,18 @@ impl MainWindow {
             (None, Some(rpm)) => format!("{rpm} rpm"),
             (None, None) => "—".into(),
         };
-        let gpu_val = match (sens.gpu_temp_c, sens.fan2_rpm) {
-            (Some(tc), Some(rpm)) => format!("{tc}°C · {rpm} rpm"),
-            (Some(tc), None) => format!("{tc}°C"),
-            (None, Some(rpm)) => format!("{rpm} rpm"),
-            (None, None) => "—".into(),
+        let gpu_val = if sens.dgpu_power_state == "sleeping" {
+            match sens.fan2_rpm {
+                Some(rpm) => format!("{} · {rpm} rpm", t("Sleeping")),
+                None => t("Sleeping"),
+            }
+        } else {
+            match (sens.gpu_temp_c, sens.fan2_rpm) {
+                (Some(tc), Some(rpm)) => format!("{tc}°C · {rpm} rpm"),
+                (Some(tc), None) => format!("{tc}°C"),
+                (None, Some(rpm)) => format!("{rpm} rpm"),
+                (None, None) => "—".into(),
+            }
         };
 
         let mut out = vec![
@@ -2541,6 +3273,50 @@ impl MainWindow {
             }
             out.push(grouped_card_with_dividers(pt_rows, c));
         }
+
+        // Fan Noise Diagnostics
+        let diag_btn = if self.fan_diag_loading {
+            t("Scanning…")
+        } else {
+            t("Run")
+        };
+        let mut diag_rows = vec![action_row(
+            Some("\u{E9D9}"),
+            &t("Analyze fan noise"),
+            Some(&t("Checks dGPU sleep state, CPU min state, PCIe ASPM, and background load.")),
+            Some(&diag_btn),
+            c,
+            ctx.message(MainMsg::RunFanDiagnostics),
+        )];
+        if let Some(ref rep) = self.fan_diag_report {
+            for f in &rep.findings {
+                let icon = if f.severity == "warning" {
+                    "\u{E7BA}"
+                } else {
+                    "\u{E73E}"
+                };
+                if let Some(ref fix_id) = f.fix_id {
+                    diag_rows.push(action_row(
+                        Some(icon),
+                        &f.title,
+                        Some(&f.detail),
+                        Some(&t("Fix")),
+                        c,
+                        ctx.message(MainMsg::ApplyFanDiagFix(fix_id.clone())),
+                    ));
+                } else {
+                    diag_rows.push(info_row(
+                        Some(icon),
+                        &f.title,
+                        Some(&f.detail),
+                        None,
+                        c,
+                    ));
+                }
+            }
+        }
+        out.push(section_title(&t("Fan noise diagnostics")));
+        out.push(grouped_card_with_dividers(diag_rows, c));
 
         out
     }
@@ -3270,6 +4046,17 @@ impl MainWindow {
                 ctx.callback(MainMsg::ToggleWifi),
             ));
         }
+        if s.lid_power_on_supported {
+            device_rows.push(toggle_row(
+                None,
+                &t("Power on when opening lid"),
+                Some(&t("Hardware BIOS setting (GPLO/SPLO): turns the laptop on automatically when you open the lid.")),
+                s.lid_power_on_enabled,
+                true,
+                c,
+                ctx.callback(MainMsg::ToggleLidPowerOn),
+            ));
+        }
         device_rows.push(toggle_row(
             None,
             &t("On-screen popups (OSD)"),
@@ -3421,6 +4208,68 @@ impl MainWindow {
             c,
         ));
 
+        // PC Manager compatibility section
+        let compat = &s.pc_manager_compat;
+        out.push(section_title(&t("PC Manager compatibility")));
+        out.push(grouped_card_with_dividers(
+            vec![
+                choice_row(
+                    &t("Full control"),
+                    Some(&t("H-Super handles all Fn hotkeys and OSD popups directly.")),
+                    compat.mode == "full",
+                    c,
+                    ctx.message(MainMsg::PcManagerCompatMode("full")),
+                ),
+                choice_row(
+                    &t("Auto (coexist with PC Manager)"),
+                    Some(&t("Yields Fn/OSD handling when HONOR or HUAWEI PC Manager is running, keeping Honor Connect / Huawei Share working.")),
+                    compat.mode == "auto",
+                    c,
+                    ctx.message(MainMsg::PcManagerCompatMode("auto")),
+                ),
+                choice_row(
+                    &t("Always yield Fn/OSD"),
+                    Some(&t("Lets PC Manager handle all Fn hotkeys and OSD popups.")),
+                    compat.mode == "yield",
+                    c,
+                    ctx.message(MainMsg::PcManagerCompatMode("yield")),
+                ),
+            ],
+            c,
+        ));
+
+        // Service actions
+        out.push(section_title(&t("Service tools")));
+        out.push(grouped_card_with_dividers(
+            vec![
+                action_row(
+                    Some("\u{E7E8}"),
+                    &t("Disable all background activity"),
+                    Some(&t("Turns off clipboard history, app auto-profiles, keyboard schedule and battery auto-saver in one click.")),
+                    None,
+                    c,
+                    ctx.message(MainMsg::DisableAllBackground),
+                ),
+                action_row(
+                    Some("\u{E7F4}"),
+                    &t("Reset graphics driver"),
+                    Some(&t("Sends Win+Ctrl+Shift+B to recover HDMI/USB-C audio or display glitches without rebooting.")),
+                    None,
+                    c,
+                    ctx.message(MainMsg::ResetGpuDriver),
+                ),
+                action_row(
+                    Some("\u{E777}"),
+                    &t("Reboot to UEFI firmware"),
+                    Some(&t("Restarts the laptop directly into BIOS / UEFI setup.")),
+                    None,
+                    c,
+                    ctx.message(MainMsg::RebootToUefi),
+                ),
+            ],
+            c,
+        ));
+
         // App
         let mut app_rows = vec![
             toggle_row(
@@ -3468,9 +4317,22 @@ impl MainWindow {
         ];
         if self.update_url.is_some() {
             if let Some(upd) = &self.update_status {
+                let upd_btn = if self.update_installing {
+                    t("Updating…")
+                } else {
+                    t("Install update")
+                };
                 app_rows.push(action_row(
                     Some("\u{E896}"),
                     upd,
+                    Some(&t("Downloads HSuper.exe from GitHub, verifies SHA-256, and launches the updater.")),
+                    Some(&upd_btn),
+                    c,
+                    ctx.message(MainMsg::InstallUpdateNow),
+                ));
+                app_rows.push(action_row(
+                    Some("\u{E8A7}"),
+                    &t("Open release page"),
                     Some(&t("Opens the release page on GitHub: download the new exe there and run it to update.")),
                     Some(&t("Update")),
                     c,
@@ -3540,11 +4402,12 @@ impl MainWindow {
     }
 
     fn render_tray_customize(&self, ctx: &mut ViewContext<Self>, c: UiColors) -> Vec<View> {
-        use crate::ui::tray_menu::is_item_visible;
+        use crate::ui::tray_menu::{item_placement, TrayPlacement};
         let s = &self.snap;
 
         let mut items: Vec<(&'static str, String, &'static str)> = vec![
             ("performance", t("Power mode"), "\u{EC4A}"),
+            ("cpu_turbo", t("CPU Turbo Boost"), "\u{E950}"),
             ("charge", t("Charge limit"), "\u{E83F}"),
         ];
         if s.cooling.supported {
@@ -3554,6 +4417,9 @@ impl MainWindow {
             items.push(("gpu", t("Graphics"), "\u{F211}"));
         }
         items.push(("display", t("Display"), "\u{E7F4}"));
+        items.push(("shadow_boost", t("Shadow boost"), "\u{E706}"));
+        items.push(("black_curtain", t("Black curtain"), "\u{E708}"));
+        items.push(("external_only", t("External display only"), "\u{E7F4}"));
         if s.keyboard.supported {
             items.push(("keyboard", t("Keyboard"), "\u{E765}"));
         }
@@ -3577,15 +4443,75 @@ impl MainWindow {
         let rows: Vec<View> = items
             .into_iter()
             .map(|(id, label, icon)| {
-                toggle_row(
-                    Some(icon),
-                    &label,
-                    None,
-                    is_item_visible(id),
-                    true,
-                    c,
-                    ctx.callback(move |visible| MainMsg::ToggleTrayItem { id, visible }),
-                )
+                let cur = item_placement(id);
+                let title = TextBlock::new()
+                    .text(label)
+                    .font_size(14.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .grid_column(1);
+                let btns = StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .grid_column(2)
+                    .children((
+                        Button::new()
+                            .style(if cur == TrayPlacement::Main {
+                                ButtonStyle::Accent
+                            } else {
+                                ButtonStyle::Default
+                            })
+                            .content(t("Main"))
+                            .on_click(ctx.message(MainMsg::SetTrayPlacement {
+                                id,
+                                placement: TrayPlacement::Main,
+                            })),
+                        Button::new()
+                            .style(if cur == TrayPlacement::More {
+                                ButtonStyle::Accent
+                            } else {
+                                ButtonStyle::Default
+                            })
+                            .content(t("More"))
+                            .on_click(ctx.message(MainMsg::SetTrayPlacement {
+                                id,
+                                placement: TrayPlacement::More,
+                            })),
+                        Button::new()
+                            .style(if cur == TrayPlacement::Hidden {
+                                ButtonStyle::Accent
+                            } else {
+                                ButtonStyle::Default
+                            })
+                            .content(t("Hidden"))
+                            .on_click(ctx.message(MainMsg::SetTrayPlacement {
+                                id,
+                                placement: TrayPlacement::Hidden,
+                            })),
+                    ));
+
+                Border::new()
+                    .padding(Thickness::xy(16.0, 10.0))
+                    .content(
+                        Grid::new()
+                            .columns([
+                                GridLength::Auto,
+                                GridLength::Star(1.0),
+                                GridLength::Auto,
+                            ])
+                            .column_spacing(12.0)
+                            .children((
+                                FontIcon::new()
+                                    .glyph(icon)
+                                    .font_size(16.0)
+                                    .foreground(c.secondary)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .grid_column(0),
+                                title,
+                                btns,
+                            )),
+                    )
+                    .into()
             })
             .collect();
 
@@ -3593,7 +4519,7 @@ impl MainWindow {
             grouped_card_with_dividers(rows, c),
             grouped_card(vec![info_row(
                 Some("\u{E946}"),
-                &t("Settings and Exit are always shown in the tray menu."),
+                &t("Items set to More appear inside the collapsible 'More settings' submenu. Settings and Exit are always shown."),
                 None,
                 None,
                 c,

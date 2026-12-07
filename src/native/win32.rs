@@ -690,8 +690,169 @@ pub fn resume_nvml() {
     NVML_SUSPENDED.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DgpuPowerState {
+    NotPresent,
+    Active,
+    Sleeping,
+    Unknown,
+}
+
+impl DgpuPowerState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotPresent => "not_present",
+            Self::Active => "active",
+            Self::Sleeping => "sleeping",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Parses a `CM_POWER_DATA` buffer (size >= 56 bytes) from `DEVPKEY_Device_PowerData`
+/// without waking the GPU from `D3cold`.
+pub fn parse_cm_power_data(buf: &[u8]) -> DgpuPowerState {
+    if buf.len() < 56 {
+        return DgpuPowerState::Unknown;
+    }
+    let pd_size = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if pd_size < 8 {
+        return DgpuPowerState::Unknown;
+    }
+    // DEVICE_POWER_STATE: 0=Unspecified, 1=D0 (Active), 2=D1, 3=D2, 4=D3 (Sleep/D3cold)
+    let state = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    match state {
+        1 => DgpuPowerState::Active,
+        2..=4 => DgpuPowerState::Sleeping,
+        _ => DgpuPowerState::Unknown,
+    }
+}
+
+/// Passively reads the discrete NVIDIA GPU power state (`D0` vs `D3cold`) via
+/// SetupAPI / CfgMgr32 without calling NVML, NVAPI, or WMI, so a sleeping dGPU
+/// is never woken up.
+pub fn read_dgpu_power_state() -> DgpuPowerState {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_DevNode_Status, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
+        SetupDiGetClassDevsW, SetupDiGetDevicePropertyW, SetupDiGetDeviceRegistryPropertyW,
+        CM_DEVNODE_STATUS_FLAGS, CM_PROB, CR_SUCCESS, DIGCF_PRESENT, DN_HAS_PROBLEM, DN_STARTED,
+        SPDRP_DEVICE_POWER_DATA, SPDRP_HARDWAREID, SP_DEVINFO_DATA,
+    };
+    use windows::Win32::Devices::Properties::{DEVPROPKEY, DEVPROPTYPE};
+
+    let display_guid = GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002be10318);
+    let power_data_key = DEVPROPKEY {
+        fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+        pid: 32, // DEVPKEY_Device_PowerData
+    };
+
+    unsafe {
+        let Ok(h_dev_info) =
+            SetupDiGetClassDevsW(Some(&display_guid), PCWSTR::null(), None, DIGCF_PRESENT)
+        else {
+            return DgpuPowerState::Unknown;
+        };
+        if h_dev_info.is_invalid() {
+            return DgpuPowerState::Unknown;
+        }
+
+        let mut result = DgpuPowerState::NotPresent;
+        let mut idx = 0u32;
+        loop {
+            let mut dev_data = SP_DEVINFO_DATA {
+                cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                ..Default::default()
+            };
+            if SetupDiEnumDeviceInfo(h_dev_info, idx, &mut dev_data).is_err() {
+                break;
+            }
+            idx += 1;
+
+            let mut hw_buf = vec![0u8; 1024];
+            let mut hw_req = 0u32;
+            if SetupDiGetDeviceRegistryPropertyW(
+                h_dev_info,
+                &dev_data,
+                SPDRP_HARDWAREID,
+                None,
+                Some(&mut hw_buf),
+                Some(&mut hw_req),
+            )
+            .is_err()
+            {
+                continue;
+            }
+            let u16_len = (hw_req as usize / 2).min(hw_buf.len() / 2);
+            let words: Vec<u16> = hw_buf[..u16_len * 2]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            let hw_id = String::from_utf16_lossy(&words).to_ascii_uppercase();
+            if !hw_id.contains("VEN_10DE") {
+                continue;
+            }
+
+            let mut status = CM_DEVNODE_STATUS_FLAGS(0);
+            let mut problem = CM_PROB(0);
+            if CM_Get_DevNode_Status(&mut status, &mut problem, dev_data.DevInst, 0) == CR_SUCCESS {
+                if (status & DN_HAS_PROBLEM).0 != 0 || (status & DN_STARTED).0 == 0 {
+                    continue;
+                }
+            }
+
+            let mut pwr_buf = [0u8; 128];
+            let mut pwr_req = 0u32;
+            let mut prop_type = DEVPROPTYPE(0);
+            if SetupDiGetDevicePropertyW(
+                h_dev_info,
+                &dev_data,
+                &power_data_key,
+                &mut prop_type,
+                Some(&mut pwr_buf),
+                Some(&mut pwr_req),
+                0,
+            )
+            .is_ok()
+                && pwr_req >= 56
+            {
+                result = parse_cm_power_data(&pwr_buf[..pwr_req as usize]);
+                break;
+            }
+
+            let mut reg_req = 0u32;
+            if SetupDiGetDeviceRegistryPropertyW(
+                h_dev_info,
+                &dev_data,
+                SPDRP_DEVICE_POWER_DATA,
+                None,
+                Some(&mut pwr_buf),
+                Some(&mut reg_req),
+            )
+            .is_ok()
+                && reg_req >= 56
+            {
+                result = parse_cm_power_data(&pwr_buf[..reg_req as usize]);
+                break;
+            }
+
+            result = DgpuPowerState::Unknown;
+            break;
+        }
+
+        let _ = SetupDiDestroyDeviceInfoList(h_dev_info);
+        result
+    }
+}
+
 pub fn read_nvidia_gpu_temp() -> Option<i32> {
     if NVML_SUSPENDED.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    // Never wake a sleeping NVIDIA dGPU (D3cold) just to poll telemetry.
+    if matches!(
+        read_dgpu_power_state(),
+        DgpuPowerState::Sleeping | DgpuPowerState::NotPresent
+    ) {
         return None;
     }
     let mut st = NVML_STATE.lock().ok()?;
@@ -1683,7 +1844,43 @@ pub fn pick_open_settings_file(title: &str) -> Option<String> {
     result
 }
 
-/// Reboots Windows cleanly right away.
+/// Opens a file dialog to choose an `.icc` or `.icm` display color profile.
+pub fn pick_icc_file(title: &str) -> Option<String> {
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let should_uninit = hr.is_ok();
+    let result = (|| -> Option<String> {
+        let dialog: IFileOpenDialog =
+            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()? };
+        let title_w = to_wide(title);
+        let name1 = to_wide("Color profiles (*.icc; *.icm)");
+        let spec1 = to_wide("*.icc;*.icm");
+        let filters = [COMDLG_FILTERSPEC {
+            pszName: PCWSTR(name1.as_ptr()),
+            pszSpec: PCWSTR(spec1.as_ptr()),
+        }];
+        unsafe {
+            let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
+            let _ = dialog.SetFileTypes(&filters);
+            dialog.Show(None).ok()?;
+            let item = dialog.GetResult().ok()?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = pwstr.to_string().ok();
+            CoTaskMemFree(Some(pwstr.0 as *const _));
+            path
+        }
+    })();
+    if should_uninit {
+        unsafe { CoUninitialize() };
+    }
+    result
+}
 pub fn reboot_system() -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1693,4 +1890,85 @@ pub fn reboot_system() -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("Failed to restart Windows: {e}"))?;
     Ok(())
+}
+
+/// Reboots directly into UEFI firmware settings (`shutdown.exe /r /fw /t 0`).
+pub fn reboot_to_uefi() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = std::process::Command::new("shutdown.exe")
+        .args(["/r", "/fw", "/t", "0"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to reboot into UEFI: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("shutdown /r /fw failed with code {:?}", output.status.code())
+        } else {
+            stderr
+        });
+    }
+    Ok(())
+}
+
+/// Triggers Windows graphics driver reset (`Win+Ctrl+Shift+B`) to recover HDMI/USB-C audio or display glitches.
+pub fn reset_gpu_driver() -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+        VK_B, VK_LCONTROL, VK_LSHIFT, VK_LWIN,
+    };
+
+    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+
+    let inputs = [
+        key(VK_LWIN, false),
+        key(VK_LCONTROL, false),
+        key(VK_LSHIFT, false),
+        key(VK_B, false),
+        key(VK_B, true),
+        key(VK_LSHIFT, true),
+        key(VK_LCONTROL, true),
+        key(VK_LWIN, true),
+    ];
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent != inputs.len() as u32 {
+        return Err("Failed to send Win+Ctrl+Shift+B".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cm_power_data_for_d0_and_d3cold() {
+        let mut buf = [0u8; 56];
+        buf[0..4].copy_from_slice(&56u32.to_le_bytes());
+
+        // D0 = Active
+        buf[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(parse_cm_power_data(&buf), DgpuPowerState::Active);
+
+        // D3 = Sleeping (D3cold)
+        buf[4..8].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(parse_cm_power_data(&buf), DgpuPowerState::Sleeping);
+
+        // Unspecified (0) or truncated buffer -> Unknown
+        buf[4..8].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(parse_cm_power_data(&buf), DgpuPowerState::Unknown);
+        assert_eq!(parse_cm_power_data(&buf[..16]), DgpuPowerState::Unknown);
+    }
 }

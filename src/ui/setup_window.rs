@@ -24,6 +24,7 @@ pub struct SetupInput {
 pub enum SetupMsg {
     ToggleAutostart(bool),
     ToggleRecommended(bool),
+    ToggleDisableOem(bool),
     ToggleKeepSettings(bool),
     ToggleResetCharge(bool),
     RunPrimary,
@@ -34,6 +35,7 @@ pub enum SetupMsg {
 pub struct SetupWindow {
     start_with_windows: bool,
     recommended: bool,
+    disable_oem: bool,
     keep_settings: bool,
     reset_charge: bool,
     working: bool,
@@ -64,11 +66,17 @@ impl Component for SetupWindow {
     type Input = SetupInput;
     type Message = SetupMsg;
 
-    fn create(_input: &SetupInput, _ctx: &ComponentContext<Self>) -> Self {
+    fn create(input: &SetupInput, _ctx: &ComponentContext<Self>) -> Self {
         win32::set_efficiency_mode(false);
+        let disable_oem = if input.mode == SetupMode::Update {
+            crate::features::pc_manager_compat::read_mode() == "full"
+        } else {
+            true
+        };
         Self {
             start_with_windows: true,
             recommended: true,
+            disable_oem,
             keep_settings: false,
             reset_charge: false,
             working: false,
@@ -81,6 +89,7 @@ impl Component for SetupWindow {
         match msg {
             SetupMsg::ToggleAutostart(v) => self.start_with_windows = v,
             SetupMsg::ToggleRecommended(v) => self.recommended = v,
+            SetupMsg::ToggleDisableOem(v) => self.disable_oem = v,
             SetupMsg::ToggleKeepSettings(v) => self.keep_settings = v,
             SetupMsg::ToggleResetCharge(v) => self.reset_charge = v,
             SetupMsg::Cancel => {
@@ -102,6 +111,7 @@ impl Component for SetupWindow {
                 let mode = ctx.input().mode;
                 let start = self.start_with_windows;
                 let rec = self.recommended;
+                let disable_oem = self.disable_oem;
                 let keep = self.keep_settings;
                 let reset = self.reset_charge;
                 let done = ctx.completion();
@@ -110,10 +120,11 @@ impl Component for SetupWindow {
                         SetupMode::Install | SetupMode::Update => {
                             let s = if start { "1" } else { "0" };
                             let r = if rec { "1" } else { "0" };
+                            let d = if disable_oem { "1" } else { "0" };
                             if win32::is_elevated() {
-                                installer::install_local(start, rec)
+                                installer::install_local(start, rec, disable_oem)
                             } else {
-                                win32::run_elevated_self(&format!("--install {s},{r}")).and_then(
+                                win32::run_elevated_self(&format!("--install {s},{r},{d}")).and_then(
                                     |code| {
                                         if code == 0 {
                                             Ok(())
@@ -190,8 +201,8 @@ impl Component for SetupWindow {
         };
 
         let h = match input.mode {
-            SetupMode::Update => 460.0,
-            SetupMode::Install => 600.0,
+            SetupMode::Update => 500.0,
+            SetupMode::Install => 650.0,
             SetupMode::Uninstall => 500.0,
         };
         ctx.window_title(tf("{0} setup", &["H-Super"]));
@@ -298,25 +309,46 @@ impl Component for SetupWindow {
                             secondary_brush,
                             ctx.callback(SetupMsg::ToggleRecommended),
                         ),
+                        divider(divider_brush),
+                        setup_toggle_row(
+                            &t("Disable PC Manager and OEM OSD services"),
+                            &t("Recommended for full control. Turn off to keep Honor Connect / Huawei Share working in compatibility mode."),
+                            self.disable_oem,
+                            true,
+                            secondary_brush,
+                            ctx.callback(SetupMsg::ToggleDisableOem),
+                        ),
                     ]));
-                    top_items.push(
-                        TextBlock::new()
-                            .text(t("PC Manager and OEM OSD services will be disabled during installation. In some cases, restoring them later may require reinstalling the manufacturer's original app."))
-                            .font_size(12.0)
-                            .foreground(tertiary_brush)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .into(),
-                    );
+                    if self.disable_oem {
+                        top_items.push(
+                            TextBlock::new()
+                                .text(t("PC Manager and OEM OSD services will be disabled during installation. In some cases, restoring them later may require reinstalling the manufacturer's original app."))
+                                .font_size(12.0)
+                                .foreground(tertiary_brush)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .into(),
+                        );
+                    }
                 }
                 SetupMode::Update => {
-                    top_items.push(
-                        TextBlock::new()
-                            .text(t("PC Manager and OEM OSD services will be disabled during installation. In some cases, restoring them later may require reinstalling the manufacturer's original app."))
-                            .font_size(12.0)
-                            .foreground(tertiary_brush)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .into(),
-                    );
+                    top_items.push(grouped_card(vec![setup_toggle_row(
+                        &t("Disable PC Manager and OEM OSD services"),
+                        &t("Recommended for full control. Turn off to keep Honor Connect / Huawei Share working in compatibility mode."),
+                        self.disable_oem,
+                        true,
+                        secondary_brush,
+                        ctx.callback(SetupMsg::ToggleDisableOem),
+                    )]));
+                    if self.disable_oem {
+                        top_items.push(
+                            TextBlock::new()
+                                .text(t("PC Manager and OEM OSD services will be disabled during installation. In some cases, restoring them later may require reinstalling the manufacturer's original app."))
+                                .font_size(12.0)
+                                .foreground(tertiary_brush)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .into(),
+                        );
+                    }
                 }
                 SetupMode::Uninstall => {
                     top_items.push(grouped_card(vec![

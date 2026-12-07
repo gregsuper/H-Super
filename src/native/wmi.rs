@@ -499,3 +499,122 @@ fn read_bytes_prop(obj: &IWbemClassObject, name: &str) -> Result<Vec<u8>, String
         }
     }
 }
+
+/// Reads the current built-in display brightness (0..=100) via `root\wmi` `WmiMonitorBrightness`.
+pub fn read_display_brightness() -> Option<u8> {
+    let _com = ComGuard::init_mta().ok()?;
+    let services = connect(r"root\wmi").ok()?;
+    let enum_obj: IEnumWbemClassObject = unsafe {
+        services
+            .ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from("SELECT CurrentBrightness FROM WmiMonitorBrightness"),
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None,
+            )
+            .ok()?
+    };
+    let mut objects = [None; 1];
+    let mut returned = 0u32;
+    let hr = unsafe { enum_obj.Next(WBEM_INFINITE, &mut objects, &mut returned) };
+    if hr.is_err() || returned == 0 {
+        return None;
+    }
+    let obj = objects[0].as_ref()?;
+    let wname: Vec<u16> = "CurrentBrightness".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut var = VARIANT::new();
+    if unsafe { obj.Get(PCWSTR(wname.as_ptr()), 0, &mut var, None, None) }.is_err() {
+        return None;
+    }
+    let val = u32::try_from(&var)
+        .ok()
+        .or_else(|| i32::try_from(&var).ok().and_then(|v| u32::try_from(v).ok()))
+        .or_else(|| unsafe {
+            let inner = &(*var.as_raw()).Anonymous.Anonymous;
+            if inner.vt == VT_UI1.0 {
+                Some(inner.Anonymous.bVal as u32)
+            } else {
+                None
+            }
+        })?;
+    Some((val.min(100)) as u8)
+}
+
+/// Sets the built-in display brightness (0..=100) via `root\wmi` `WmiMonitorBrightnessMethods.WmiSetBrightness`.
+pub fn set_display_brightness(percent: u8) -> Result<(), String> {
+    let _com = ComGuard::init_mta()?;
+    let services = connect(r"root\wmi")?;
+    let enum_obj: IEnumWbemClassObject = unsafe {
+        services
+            .ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from("SELECT InstanceName FROM WmiMonitorBrightnessMethods"),
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None,
+            )
+            .map_err(|e| format!("WmiMonitorBrightnessMethods query failed: {e}"))?
+    };
+    let mut objects = [None; 1];
+    let mut returned = 0u32;
+    let hr = unsafe { enum_obj.Next(WBEM_INFINITE, &mut objects, &mut returned) };
+    if hr.is_err() || returned == 0 {
+        return Err("No WmiMonitorBrightnessMethods instance found".into());
+    }
+    let obj = objects[0]
+        .as_ref()
+        .ok_or_else(|| "Empty brightness method instance".to_string())?;
+    let wrel: Vec<u16> = "__RELPATH".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut rel_var = VARIANT::new();
+    unsafe { obj.Get(PCWSTR(wrel.as_ptr()), 0, &mut rel_var, None, None) }
+        .map_err(|e| format!("Failed to read __RELPATH: {e}"))?;
+    let rel_path = BSTR::try_from(&rel_var).map_err(|_| "Invalid __RELPATH".to_string())?;
+
+    let mut class_obj: Option<IWbemClassObject> = None;
+    unsafe {
+        services
+            .GetObject(
+                &BSTR::from("WmiMonitorBrightnessMethods"),
+                Default::default(),
+                None,
+                Some(&mut class_obj),
+                None,
+            )
+            .map_err(|e| format!("GetObject(WmiMonitorBrightnessMethods) failed: {e}"))?;
+    }
+    let class_obj = class_obj.ok_or_else(|| "Missing WmiMonitorBrightnessMethods class".to_string())?;
+    let wmethod: Vec<u16> = "WmiSetBrightness".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut in_sig: Option<IWbemClassObject> = None;
+    unsafe {
+        class_obj
+            .GetMethod(PCWSTR(wmethod.as_ptr()), 0, &mut in_sig, null_mut())
+            .map_err(|e| format!("GetMethod(WmiSetBrightness) failed: {e}"))?;
+    }
+    let in_sig = in_sig.ok_or_else(|| "Missing WmiSetBrightness signature".to_string())?;
+    let in_inst = unsafe { in_sig.SpawnInstance(0) }
+        .map_err(|e| format!("SpawnInstance failed: {e}"))?;
+
+    let w_timeout: Vec<u16> = "Timeout".encode_utf16().chain(std::iter::once(0)).collect();
+    let w_bright: Vec<u16> = "Brightness".encode_utf16().chain(std::iter::once(0)).collect();
+    let v_timeout = VARIANT::from(0u32);
+    let v_bright = VARIANT::from(percent.min(100));
+    unsafe {
+        in_inst
+            .Put(PCWSTR(w_timeout.as_ptr()), 0, &v_timeout, 0)
+            .map_err(|e| format!("Put(Timeout) failed: {e}"))?;
+        in_inst
+            .Put(PCWSTR(w_bright.as_ptr()), 0, &v_bright, 0)
+            .map_err(|e| format!("Put(Brightness) failed: {e}"))?;
+        services
+            .ExecMethod(
+                &rel_path,
+                &BSTR::from("WmiSetBrightness"),
+                Default::default(),
+                None,
+                &in_inst,
+                None,
+                None,
+            )
+            .map_err(|e| format!("WmiSetBrightness failed: {e}"))?;
+    }
+    Ok(())
+}

@@ -11,6 +11,8 @@ pub struct ChargeState {
     pub current: Option<String>,
     pub chosen: Option<String>,
     pub once: bool,
+    pub turbo_supported: bool,
+    pub turbo_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,6 +27,8 @@ pub struct KeyboardState {
     pub schedule_start_hour: u32,
     pub schedule_end_hour: u32,
     pub schedule_level: String,
+    pub off_on_lock: bool,
+    pub off_on_low_battery: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,7 +115,13 @@ pub struct AppSnapshot {
     pub bios_wmi_available: bool,
     pub lid_keep_ac: bool,
     pub lid_keep_dc: bool,
+    pub lid_power_on_supported: bool,
+    pub lid_power_on_enabled: bool,
+    pub power_unlock_enabled: bool,
     pub performance: PerformanceState,
+    pub power_tuning: crate::features::power_tuning::PowerTuningState,
+    pub app_profiles: crate::features::app_profiles::AppProfilesState,
+    pub pc_manager_compat: crate::features::pc_manager_compat::PcManagerCompatState,
     pub keep_awake: keep_awake::KeepAwakeState,
     pub gpu_mux: devices::GpuMuxStatus,
     pub cooling: crate::features::cooling::CoolingState,
@@ -222,6 +232,9 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
     let language = registry::read_hkcu_string(H_SUPER_KEY, "App.Language")
         .unwrap_or_else(|| "Auto".to_string());
     let (lid_keep_ac, lid_keep_dc) = win32::get_lid_keep_running();
+    let (charge_turbo_supported, charge_turbo_enabled) =
+        crate::features::charge_limit::read_charge_turbo();
+    let (lid_power_on_supported, lid_power_on_enabled) = devices::read_lid_power_on();
 
     AppSnapshot {
         specs: specs::read_specs(),
@@ -233,6 +246,8 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
             current: registry::read_hkcu_string(H_SUPER_KEY, "Charge.Current"),
             chosen: registry::read_hkcu_string(H_SUPER_KEY, "Charge.Chosen"),
             once: registry::read_hkcu_flag(H_SUPER_KEY, "Charge.Once").unwrap_or(false),
+            turbo_supported: charge_turbo_supported,
+            turbo_enabled: charge_turbo_enabled,
         },
         keyboard: KeyboardState {
             supported: keyboard_light::is_supported(),
@@ -252,6 +267,8 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
                 .unwrap_or(7),
             schedule_level: registry::read_hkcu_string(H_SUPER_KEY, "Light.ScheduleLevel")
                 .unwrap_or_else(|| "Dim".to_string()),
+            off_on_lock: keyboard_light::is_off_on_lock(),
+            off_on_low_battery: keyboard_light::is_off_on_low_battery(),
         },
         hotkeys: HotkeysState {
             fn_mode: registry::read_hkcu_string(H_SUPER_KEY, "Keys.FnMode"),
@@ -303,6 +320,9 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
         bios_wmi_available: crate::hardware::bios::is_wmi_present(),
         lid_keep_ac,
         lid_keep_dc,
+        lid_power_on_supported,
+        lid_power_on_enabled,
+        power_unlock_enabled: devices::is_power_unlock_enabled(),
         performance: PerformanceState {
             honor_supported: registry::read_hkcu_flag(H_SUPER_KEY, "Performance.Supported")
                 .unwrap_or(true),
@@ -310,6 +330,9 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
             honor_mode: performance_mode::current_stored_state().to_string(),
             windows_mode: win32::get_power_overlay_mode().map(|s| s.to_string()),
         },
+        power_tuning: crate::features::power_tuning::read_state(),
+        app_profiles: crate::features::app_profiles::read_state(),
+        pc_manager_compat: crate::features::pc_manager_compat::read_state(),
         keep_awake: keep_awake::snapshot(),
         gpu_mux: devices::read_gpu_mux_status(),
         cooling: crate::features::cooling::read_state(),

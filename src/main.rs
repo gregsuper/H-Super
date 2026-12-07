@@ -40,6 +40,10 @@ fn main() {
             let mut parts = opts.split(',');
             let start = parts.next().unwrap_or("1") == "1";
             let rec = parts.next().unwrap_or("1") == "1";
+            let disable_oem = match parts.next() {
+                Some(v) => v == "1",
+                None => crate::features::pc_manager_compat::read_mode() == "full",
+            };
             if !win32::is_elevated() {
                 match win32::run_elevated_self(&format!("--install {opts}")) {
                     Ok(code) => std::process::exit(code as i32),
@@ -49,7 +53,7 @@ fn main() {
                     }
                 }
             }
-            match installer::install_local(start, rec) {
+            match installer::install_local(start, rec, disable_oem) {
                 Ok(()) => std::process::exit(0),
                 Err(e) => {
                     eprintln!("Install error: {e}");

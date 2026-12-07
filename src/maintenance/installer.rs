@@ -55,16 +55,21 @@ fn kill_other_installed_instances() {
         .status();
 }
 
-pub fn install_local(start_with_windows: bool, recommended: bool) -> Result<(), String> {
+pub fn install_local(
+    start_with_windows: bool,
+    recommended: bool,
+    disable_oem: bool,
+) -> Result<(), String> {
     let src = std::env::current_exe().map_err(|e| format!("Current exe unknown: {e}"))?;
     let dir = install_dir();
     let dst = installed_exe();
     install_log(&format!(
-        "install_local start: src={} dst={} start_with_windows={} recommended={}",
+        "install_local start: src={} dst={} start_with_windows={} recommended={} disable_oem={}",
         src.display(),
         dst.display(),
         start_with_windows,
-        recommended
+        recommended,
+        disable_oem
     ));
 
     // Stop any running installed copy gracefully first (so tray icon & mutex release cleanly)
@@ -138,7 +143,14 @@ pub fn install_local(start_with_windows: bool, recommended: bool) -> Result<(), 
 
     register_uninstall_entry(&dst)?;
     create_start_menu_shortcut(&dst);
-    set_osd_server_enabled(false);
+    if disable_oem {
+        set_osd_server_enabled(false);
+    } else {
+        install_log("Keeping OEM PC Manager / OSD services enabled (compatibility mode)");
+        if crate::features::pc_manager_compat::read_mode() == "full" {
+            let _ = crate::features::pc_manager_compat::set_mode("auto");
+        }
+    }
 
     // Start the installed elevated copy in the tray right away, fully detached from the installer.
     // Prefer the Scheduled Task (runs under svchost, elevated, zero job-object inheritance).

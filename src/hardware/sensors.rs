@@ -21,6 +21,7 @@ pub struct SensorSnapshot {
     pub gpu_temp_c: Option<u32>,
     pub gpu_power_w: Option<f32>,
     pub gpu_clock_mhz: Option<u32>,
+    pub dgpu_power_state: String,
     pub keyboard_light: Option<String>,
     pub charge_start: Option<u8>,
     pub charge_end: Option<u8>,
@@ -72,8 +73,26 @@ fn read_charger_watts() -> Option<u16> {
 
 pub fn read_all() -> SensorSnapshot {
     let elevated = win32::is_elevated();
-    let gpu_tel = win32::read_nvidia_gpu_telemetry();
-    let gpu_temp_c = gpu_tel.temp_c.or_else(specs::read_gpu_temp);
+    let dgpu_state = win32::read_dgpu_power_state();
+    let dgpu_power_state = dgpu_state.as_str().to_string();
+    let gpu_tel = if matches!(
+        dgpu_state,
+        win32::DgpuPowerState::Sleeping | win32::DgpuPowerState::NotPresent
+    ) {
+        win32::NvidiaGpuTelemetry::default()
+    } else {
+        win32::read_nvidia_gpu_telemetry()
+    };
+    let gpu_temp_c = gpu_tel.temp_c.or_else(|| {
+        if matches!(
+            dgpu_state,
+            win32::DgpuPowerState::Sleeping | win32::DgpuPowerState::NotPresent
+        ) {
+            None
+        } else {
+            specs::read_gpu_temp()
+        }
+    });
     let cpu_load_pct = win32::read_cpu_load_percent();
     if !elevated {
         return SensorSnapshot {
@@ -82,6 +101,7 @@ pub fn read_all() -> SensorSnapshot {
             gpu_temp_c,
             gpu_power_w: gpu_tel.power_w,
             gpu_clock_mhz: gpu_tel.clock_mhz,
+            dgpu_power_state,
             ..Default::default()
         };
     }
@@ -121,6 +141,7 @@ pub fn read_all() -> SensorSnapshot {
         gpu_temp_c,
         gpu_power_w: gpu_tel.power_w,
         gpu_clock_mhz: gpu_tel.clock_mhz,
+        dgpu_power_state,
         keyboard_light: light,
         charge_start,
         charge_end,
