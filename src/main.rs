@@ -106,7 +106,7 @@ fn main() {
             win32::signal_show_event("Local\\HSuperShow");
             std::process::exit(0);
         }
-        if !elevated && !args.iter().any(|a| a == "--no-elevate") {
+        if !elevated && !start_in_tray && !args.iter().any(|a| a == "--no-elevate") {
             let joined = args.join(" ");
             if win32::spawn_elevated_self(&joined) {
                 std::process::exit(0);

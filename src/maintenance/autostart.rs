@@ -44,6 +44,7 @@ pub(crate) fn build_task_xml(exe_str: &str) -> String {
   </Triggers>
   <Principals>
     <Principal id="Author">
+      <GroupId>S-1-5-32-545</GroupId>
       <LogonType>InteractiveToken</LogonType>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>
@@ -171,7 +172,10 @@ mod tests {
         let xml = build_task_xml(r#"C:\Program Files\H & "Super"\HSuper.exe"#);
         assert!(xml.contains(r"<Command>C:\Program Files\H &amp; &quot;Super&quot;\HSuper.exe</Command>"));
         assert!(xml.contains("<Arguments>--tray</Arguments>"));
+        assert!(xml.contains("<GroupId>S-1-5-32-545</GroupId>"));
+        assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
         assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>"));
         assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
         assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
         assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));

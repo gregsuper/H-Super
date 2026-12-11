@@ -2,6 +2,14 @@
 
 All notable changes to **H-Super** will be documented in this file.
 
+## [1.1.1] - 2026-12-11
+
+### Fixed
+- **Multi-user Windows autostart & Fast User Switching**:
+  - Added `<GroupId>S-1-5-32-545</GroupId>` (`BUILTIN\Users`) to the Task Scheduler logon task (`\HSuper`) so `HSuper.exe --tray` launches in **every** user's session at sign-in instead of staying bound to the user who last installed or toggled autostart.
+  - Stopped prompting UAC automatically during `--tray` startup for non-admin user accounts so standard users land cleanly in the tray without a password prompt on every logon.
+  - Added active console session filtering (`ProcessIdToSessionId` + `WTSGetActiveConsoleSessionId`) for `OemWMIEvent` hotkeys, power/resume handlers, and schedule/battery timers so background switched-away user sessions do not interfere with the active user.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added

@@ -102,6 +102,28 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// Returns true if the current process belongs to the active Windows console session
+/// (prevents background Fast-User-Switching sessions from handling global WMI/power events).
+pub fn is_active_console_session() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
+        fn WTSGetActiveConsoleSessionId() -> u32;
+    }
+
+    unsafe {
+        let active = WTSGetActiveConsoleSessionId();
+        if active == 0xFFFF_FFFF {
+            return true;
+        }
+        let mut mine = 0u32;
+        if ProcessIdToSessionId(std::process::id(), &mut mine) == 0 {
+            return true;
+        }
+        mine == active
+    }
+}
+
 pub fn spawn_elevated_self(args: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;

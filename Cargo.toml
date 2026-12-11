@@ -1,6 +1,6 @@
 [package]
 name = "h-super"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/gregsuper/H-Super"

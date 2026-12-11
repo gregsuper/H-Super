@@ -22,7 +22,7 @@ One ~2.8 MB exe in English, Russian, and Simplified Chinese. No background servi
 
 ## At a glance
 
-- **Tiny and quiet:** one ~2.7 MB native Rust executable (`HSuper.exe`). Uses a persistent WMI session, backs off sensor polling when idle, runs in Windows 11 Efficiency Mode (EcoQoS) in the tray, and trims its working set to ~0.2 MB.
+- **Tiny and quiet:** one ~2.8 MB native Rust executable (`HSuper.exe`). Uses a persistent WMI session, backs off sensor polling when idle, runs in Windows 11 Efficiency Mode (EcoQoS) in the tray, and trims its working set to ~0.2 MB.
 - **Broad laptop support (2019–2026):** works across modern **HONOR MagicBook** (including Core Ultra + RTX dGPU models with Hunter mode & GPU MUX) and older **HONOR / HUAWEI MateBook** platforms (`HBB-WX9`, Huawei PC Manager WMI/OSD events, HID PnP touchpad fallback, EC-only keyboard backlight auto-detection).
 - **Private:** no telemetry, no accounts, no ads, no silent auto-updater. Network requests happen only when you check for driver updates or enable the optional weekly GitHub release check.
 - **Speaks your language:** English, Russian (`ru`), and Simplified Chinese (`zh`), following Windows or your choice in Settings.

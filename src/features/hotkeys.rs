@@ -123,7 +123,9 @@ where
 {
     let cb = std::sync::Arc::new(on_state_change);
     wmi::watch_oem_wmi_events(move |code| {
-        if crate::features::pc_manager_compat::should_yield_hotkeys() {
+        if !win32::is_active_console_session()
+            || crate::features::pc_manager_compat::should_yield_hotkeys()
+        {
             return;
         }
         match code {

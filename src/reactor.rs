@@ -900,6 +900,9 @@ fn send_app(msg: AppMsg) {
 }
 
 fn check_battery_alerts() {
+    if !win32::is_active_console_session() {
+        return;
+    }
     let p = win32::get_power_state();
     let Some(pct) = p.percent else {
         return;
@@ -944,6 +947,9 @@ fn check_battery_alerts() {
 }
 
 fn on_system_resume() {
+    if !win32::is_active_console_session() {
+        return;
+    }
     static LAST_RESUME: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     {
         let mut g = LAST_RESUME.lock().unwrap();
@@ -979,6 +985,9 @@ fn on_system_resume() {
 }
 
 fn on_power_change() {
+    if !win32::is_active_console_session() {
+        return;
+    }
     let p = win32::get_power_state();
     let mut last = LAST_PLUGGED.lock().unwrap();
     if *last != Some(p.plugged_in) {
@@ -1148,11 +1157,14 @@ unsafe extern "system" fn bridge_wnd_proc(
             LRESULT(1)
         }
         0x02B1 => {
-            // WM_WTSSESSION_CHANGE: 7 = WTS_SESSION_LOCK, 8 = WTS_SESSION_UNLOCK
+            // WM_WTSSESSION_CHANGE: 1=WTS_CONSOLE_CONNECT, 7=WTS_SESSION_LOCK, 8=WTS_SESSION_UNLOCK
             if wparam.0 == 7 {
                 crate::features::keyboard_light::on_session_lock_change(true);
             } else if wparam.0 == 8 {
                 crate::features::keyboard_light::on_session_lock_change(false);
+                send_app(AppMsg::Refresh);
+            } else if wparam.0 == 1 {
+                send_app(AppMsg::Refresh);
             }
             LRESULT(0)
         }
@@ -1173,10 +1185,12 @@ unsafe extern "system" fn bridge_wnd_proc(
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_SCHEDULE => {
-            if schedule::tick() {
-                send_app(AppMsg::Refresh);
+            if win32::is_active_console_session() {
+                if schedule::tick() {
+                    send_app(AppMsg::Refresh);
+                }
+                check_battery_alerts();
             }
-            check_battery_alerts();
             LRESULT(0)
         }
         WM_DESTROY => {
