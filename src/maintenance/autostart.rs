@@ -45,7 +45,6 @@ pub(crate) fn build_task_xml(exe_str: &str) -> String {
   <Principals>
     <Principal id="Author">
       <GroupId>S-1-5-32-545</GroupId>
-      <LogonType>InteractiveToken</LogonType>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
@@ -112,7 +111,24 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
             .creation_flags(CREATE_NO_WINDOW)
             .output();
         let _ = std::fs::remove_file(&tmp_xml);
-        out.is_ok_and(|o| o.status.success())
+        match out {
+            Ok(o) if o.status.success() => true,
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                crate::maintenance::logger::warn(&format!(
+                    "schtasks /Create /XML failed (code={:?}): {} {}",
+                    o.status.code(),
+                    err,
+                    stdout
+                ));
+                false
+            }
+            Err(e) => {
+                crate::maintenance::logger::warn(&format!("schtasks /Create /XML error: {e}"));
+                false
+            }
+        }
     } else {
         false
     };
@@ -163,6 +179,32 @@ pub fn try_run_task() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+/// Repairs legacy/broken `\HSuper` scheduled tasks (e.g. bound to a single user or
+/// created with `DisallowStartIfOnBatteries=true`) when running elevated.
+pub fn repair_task_if_needed() {
+    if !crate::native::win32::is_elevated() {
+        return;
+    }
+    let Ok(out) = std::process::Command::new("schtasks.exe")
+        .args(["/Query", "/TN", TASK_NAME, "/XML"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    let xml = String::from_utf8_lossy(&out.stdout);
+    let needs_repair = xml.contains("<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>")
+        || xml.contains("<StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>")
+        || !xml.contains("<GroupId>S-1-5-32-545</GroupId>");
+    if needs_repair {
+        crate::maintenance::logger::info("Repairing HSuper scheduled task for battery & multi-user support");
+        let _ = set_enabled(true);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,7 +215,7 @@ mod tests {
         assert!(xml.contains(r"<Command>C:\Program Files\H &amp; &quot;Super&quot;\HSuper.exe</Command>"));
         assert!(xml.contains("<Arguments>--tray</Arguments>"));
         assert!(xml.contains("<GroupId>S-1-5-32-545</GroupId>"));
-        assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(!xml.contains("<LogonType>"));
         assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
         assert!(xml.contains("<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>"));
         assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));

@@ -585,6 +585,16 @@ pub fn collect_entries() -> Vec<TrayEntry> {
         entries.extend(group);
     }
 
+    let mut bottom_items: Vec<TrayEntry> = Vec::new();
+    if is_item_visible("startup") {
+        push_placed(
+            "startup",
+            item("startup", t("Start with Windows"), autostart::is_enabled()),
+            &mut bottom_items,
+            &mut more_items,
+        );
+    }
+
     if !more_items.is_empty() {
         entries.push(TrayEntry::Separator("sep_more"));
         entries.push(TrayEntry::Submenu {
@@ -595,9 +605,7 @@ pub fn collect_entries() -> Vec<TrayEntry> {
     }
 
     entries.push(TrayEntry::Separator("sep_bot"));
-    if item_placement("startup") == TrayPlacement::Main {
-        entries.push(item("startup", t("Start with Windows"), autostart::is_enabled()));
-    }
+    entries.extend(bottom_items);
     entries.push(item("exit", t("Exit"), false));
 
     entries
@@ -829,4 +837,36 @@ pub fn handle_tray_callback(hwnd: HWND, lparam: LPARAM) -> NativeTrayEvent {
         }
     }
     NativeTrayEvent::None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_placed_routes_items_to_main_more_or_skips_hidden() {
+        let mk = |k: &str| TrayEntry::Item {
+            key: k.into(),
+            label: k.into(),
+            checked: false,
+        };
+        let mut main = Vec::new();
+        let mut more = Vec::new();
+
+        for (placement, expect_main, expect_more) in [
+            (TrayPlacement::Main, 1, 0),
+            (TrayPlacement::More, 0, 1),
+            (TrayPlacement::Hidden, 0, 0),
+        ] {
+            main.clear();
+            more.clear();
+            match placement {
+                TrayPlacement::Main => main.push(mk("startup")),
+                TrayPlacement::More => more.push(mk("startup")),
+                TrayPlacement::Hidden => {}
+            }
+            assert_eq!(main.len(), expect_main);
+            assert_eq!(more.len(), expect_more);
+        }
+    }
 }

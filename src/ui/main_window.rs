@@ -864,8 +864,10 @@ impl Component for MainWindow {
                 self.refresh(ctx);
             }
             MainMsg::SetTrayPlacement { id, placement } => {
-                crate::ui::tray_menu::set_item_placement(id, placement);
-                self.refresh(ctx);
+                if crate::ui::tray_menu::item_placement(id) != placement {
+                    crate::ui::tray_menu::set_item_placement(id, placement);
+                    self.refresh(ctx);
+                }
             }
             MainMsg::DisableAllBackground => {
                 let _ = crate::features::clipboard::set_enabled(false);
@@ -4440,55 +4442,35 @@ impl MainWindow {
             ("startup", t("Start with Windows"), "\u{E7E8}"),
         ]);
 
+        let choices = vec![t("Main menu"), t("More menu"), t("Hide from menu")];
         let rows: Vec<View> = items
             .into_iter()
             .map(|(id, label, icon)| {
                 let cur = item_placement(id);
+                let selected = Some(match cur {
+                    TrayPlacement::Main => 0,
+                    TrayPlacement::More => 1,
+                    TrayPlacement::Hidden => 2,
+                });
                 let title = TextBlock::new()
                     .text(label)
                     .font_size(14.0)
                     .vertical_alignment(VerticalAlignment::Center)
                     .grid_column(1);
-                let btns = StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(4.0)
+                let select = ComboBox::new()
+                    .min_width(185.0)
+                    .items_source(choices.clone())
+                    .selected_index(selected)
+                    .on_selection_changed(ctx.callback(move |idx: Option<usize>| {
+                        let placement = match idx {
+                            Some(1) => TrayPlacement::More,
+                            Some(2) => TrayPlacement::Hidden,
+                            _ => TrayPlacement::Main,
+                        };
+                        MainMsg::SetTrayPlacement { id, placement }
+                    }))
                     .vertical_alignment(VerticalAlignment::Center)
-                    .grid_column(2)
-                    .children((
-                        Button::new()
-                            .style(if cur == TrayPlacement::Main {
-                                ButtonStyle::Accent
-                            } else {
-                                ButtonStyle::Default
-                            })
-                            .content(t("Main"))
-                            .on_click(ctx.message(MainMsg::SetTrayPlacement {
-                                id,
-                                placement: TrayPlacement::Main,
-                            })),
-                        Button::new()
-                            .style(if cur == TrayPlacement::More {
-                                ButtonStyle::Accent
-                            } else {
-                                ButtonStyle::Default
-                            })
-                            .content(t("More"))
-                            .on_click(ctx.message(MainMsg::SetTrayPlacement {
-                                id,
-                                placement: TrayPlacement::More,
-                            })),
-                        Button::new()
-                            .style(if cur == TrayPlacement::Hidden {
-                                ButtonStyle::Accent
-                            } else {
-                                ButtonStyle::Default
-                            })
-                            .content(t("Hidden"))
-                            .on_click(ctx.message(MainMsg::SetTrayPlacement {
-                                id,
-                                placement: TrayPlacement::Hidden,
-                            })),
-                    ));
+                    .grid_column(2);
 
                 Border::new()
                     .padding(Thickness::xy(16.0, 10.0))
@@ -4508,7 +4490,7 @@ impl MainWindow {
                                     .vertical_alignment(VerticalAlignment::Center)
                                     .grid_column(0),
                                 title,
-                                btns,
+                                select,
                             )),
                     )
                     .into()

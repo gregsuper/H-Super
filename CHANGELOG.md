@@ -2,6 +2,17 @@
 
 All notable changes to **H-Super** will be documented in this file.
 
+## [1.1.2] - 2026-12-20
+
+### Changed
+- **Tray Menu Constructor UI**: replaced the 3 placement buttons per row with a clean `ComboBox` selector (*Main menu / More menu / Hide from menu*).
+
+### Fixed
+- **Start with Windows tray submenu placement**: fixed `Start with Windows` (`startup`) not appearing inside the *More settings* submenu when assigned to *More menu* in the Tray Menu Constructor.
+- **Autostart on battery & multi-user Task Scheduler XML**:
+  - Removed the invalid `<LogonType>InteractiveToken</LogonType>` tag alongside `<GroupId>S-1-5-32-545</GroupId>` in the Task Scheduler XML (`v1.1.1` failed XML validation and fell back to `schtasks /SC ONLOGON`, which blocked startup on battery and killed the app when unplugging AC).
+  - Added warning logging if `schtasks /Create /XML` fails and automatic self-repair (`repair_task_if_needed`) when launching elevated so broken `v1.1.1` tasks heal automatically.
+
 ## [1.1.1] - 2026-12-11
 
 ### Fixed

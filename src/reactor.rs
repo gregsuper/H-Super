@@ -319,6 +319,7 @@ impl Application for HSuperApp {
                 keepalive_open = true;
             }
             crate::maintenance::updater::maybe_check_weekly_in_background();
+            std::thread::spawn(crate::maintenance::autostart::repair_task_if_needed);
             (SetupMode::Install, keepalive_open)
         };
 

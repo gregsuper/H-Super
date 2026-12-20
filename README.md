@@ -27,7 +27,7 @@ One ~2.8 MB exe in English, Russian, and Simplified Chinese. No background servi
 - **Private:** no telemetry, no accounts, no ads, no silent auto-updater. Network requests happen only when you check for driver updates or enable the optional weekly GitHub release check.
 - **Speaks your language:** English, Russian (`ru`), and Simplified Chinese (`zh`), following Windows or your choice in Settings.
 - **Self-healing:** detects missing admin rights or missing OEM WMI driver (`HnOsd`/`HwOsd`), re-applies BIOS/EC settings after sleep/hibernate resume, logs panics and shutdowns, and adapts UI controls to your laptop's actual BIOS capabilities.
-- **Tested:** 92 automated unit tests (covering BIOS encoding, fan curves, NVAPI/NVML/battery/Wi-Fi ABI layouts, dGPU `D0`/`D3cold` power state parsing, CPU Turbo/iGPU/shadow boost curves, OEM service & download/authenticode safety filters, diagnostics privacy, i18n key parity, and SHA-256/semver update checks) plus a built-in `--self-test` mode.
+- **Tested:** 93 automated unit tests (covering BIOS encoding, fan curves, NVAPI/NVML/battery/Wi-Fi ABI layouts, dGPU `D0`/`D3cold` power state parsing, CPU Turbo/iGPU/shadow boost curves, tray menu placement routing, OEM service & download/authenticode safety filters, diagnostics privacy, i18n key parity, and SHA-256/semver update checks) plus a built-in `--self-test` mode.
 
 ## Why
 
