@@ -7,6 +7,7 @@ use serde::Serialize;
 pub struct DisplayState {
     pub info: Option<DisplayInfo>,
     pub auto_rate: bool,
+    pub skip_auto_rate_fullscreen: bool,
     pub saved_rate: Option<u32>,
     pub color_mode: String,
     pub native_white: bool,
@@ -17,6 +18,8 @@ pub struct DisplayState {
     pub drr_enabled: bool,
     /// "off" | "soft" | "strong"
     pub shadow_boost: String,
+    /// "off" | "cool" | "standard" | "warm"
+    pub eye_care: String,
     pub custom_icc_name: Option<String>,
 }
 
@@ -32,6 +35,8 @@ pub fn is_color_supported() -> bool {
 pub fn read_state() -> DisplayState {
     let info = win32::get_built_in_display_info();
     let auto_rate = registry::read_hkcu_flag(H_SUPER_KEY, "Display.AutoRate").unwrap_or(false);
+    let skip_auto_rate_fullscreen =
+        registry::read_hkcu_flag(H_SUPER_KEY, "Display.SkipAutoRateInFullscreen").unwrap_or(true);
     let saved_rate = registry::read_hkcu_dword(H_SUPER_KEY, "Display.RefreshRate");
     let color_mode = match registry::read_hkcu_dword(H_SUPER_KEY, "Display.ColorMode") {
         Some(1) => "sRGB",
@@ -46,6 +51,7 @@ pub fn read_state() -> DisplayState {
     DisplayState {
         info,
         auto_rate,
+        skip_auto_rate_fullscreen,
         saved_rate,
         color_mode,
         native_white,
@@ -55,6 +61,7 @@ pub fn read_state() -> DisplayState {
         black_curtain_active: is_black_curtain_active(),
         drr_enabled: is_drr_enabled(),
         shadow_boost: current_shadow_boost(),
+        eye_care: current_eye_care(),
         custom_icc_name: registry::read_hkcu_string(H_SUPER_KEY, "Display.CustomIccName"),
     }
 }
@@ -92,15 +99,41 @@ pub fn cycle_refresh_rate() -> Result<u32, String> {
 pub fn set_auto_rate(auto: bool) -> Result<(), String> {
     registry::write_hkcu_flag(H_SUPER_KEY, "Display.AutoRate", Some(auto))?;
     if auto {
-        if let Some(info) = win32::get_built_in_display_info() {
-            let plugged = win32::get_power_state().plugged_in;
-            let wanted = if plugged { info.highest_hz } else { 60 };
-            if wanted > 0 {
-                let _ = win32::set_built_in_refresh_rate(wanted);
-            }
-        }
+        apply_auto_rate_now(false);
     }
     Ok(())
+}
+
+pub fn set_skip_auto_rate_fullscreen(skip: bool) -> Result<(), String> {
+    registry::write_hkcu_flag(H_SUPER_KEY, "Display.SkipAutoRateInFullscreen", Some(skip))
+}
+
+pub fn should_skip_auto_rate(skip_fullscreen: bool, is_fullscreen: bool) -> bool {
+    skip_fullscreen && is_fullscreen
+}
+
+/// Applies the AC/battery target refresh rate when `Display.AutoRate` is enabled.
+/// When `respect_fullscreen` is true (power plug/unplug & resume events), skips switching
+/// if a fullscreen D3D game or presentation app is active so frames are not dropped.
+pub fn apply_auto_rate_now(respect_fullscreen: bool) {
+    if !registry::read_hkcu_flag(H_SUPER_KEY, "Display.AutoRate").unwrap_or(false) {
+        return;
+    }
+    if respect_fullscreen {
+        let skip_fs =
+            registry::read_hkcu_flag(H_SUPER_KEY, "Display.SkipAutoRateInFullscreen").unwrap_or(true);
+        if should_skip_auto_rate(skip_fs, win32::is_fullscreen_app_active()) {
+            crate::maintenance::logger::info("Skipping auto refresh rate switch while fullscreen app is active");
+            return;
+        }
+    }
+    if let Some(info) = win32::get_built_in_display_info() {
+        let plugged = win32::get_power_state().plugged_in;
+        let wanted = if plugged { info.highest_hz } else { 60 };
+        if wanted > 0 {
+            let _ = win32::set_built_in_refresh_rate(wanted);
+        }
+    }
 }
 
 pub fn color_mode_to_dword(mode: &str) -> u32 {
@@ -429,35 +462,69 @@ pub fn set_drr_enabled(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
-// ---- Shooter Shadow Boost (1D GDI Gamma Ramp) ----
+// ---- Unified 1D GDI Gamma Pipeline: Shooter Shadow Boost + Eye Care Presets ----
 
-static SHADOW_BOOST_STATE: std::sync::OnceLock<std::sync::Mutex<(String, Option<Vec<u16>>)>> =
-    std::sync::OnceLock::new();
+#[derive(Default)]
+struct GammaState {
+    shadow_boost: String,
+    eye_care: String,
+    baseline: Option<Vec<u16>>,
+}
 
-fn shadow_state() -> &'static std::sync::Mutex<(String, Option<Vec<u16>>)> {
-    SHADOW_BOOST_STATE.get_or_init(|| std::sync::Mutex::new(("off".into(), None)))
+static GAMMA_STATE: std::sync::OnceLock<std::sync::Mutex<GammaState>> = std::sync::OnceLock::new();
+
+fn gamma_state() -> &'static std::sync::Mutex<GammaState> {
+    GAMMA_STATE.get_or_init(|| {
+        let eye_care = registry::read_hkcu_string(H_SUPER_KEY, "Display.EyeCare")
+            .map(|s| normalize_eye_care(&s).to_string())
+            .unwrap_or_else(|| "off".to_string());
+        std::sync::Mutex::new(GammaState {
+            shadow_boost: "off".to_string(),
+            eye_care,
+            baseline: None,
+        })
+    })
+}
+
+pub fn normalize_eye_care(mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "cool" => "cool",
+        "standard" => "standard",
+        "warm" => "warm",
+        _ => "off",
+    }
+}
+
+pub fn eye_care_gains(mode: &str) -> (f64, f64, f64) {
+    match normalize_eye_care(mode) {
+        "cool" => (0.92019, 0.92026, 0.92598),
+        "standard" => (1.0, 1.0, 0.92598),
+        "warm" => (1.0, 1.0, 0.8645),
+        _ => (1.0, 1.0, 1.0),
+    }
 }
 
 pub fn current_shadow_boost() -> String {
-    shadow_state()
+    gamma_state()
         .lock()
-        .map(|g| g.0.clone())
+        .map(|g| g.shadow_boost.clone())
         .unwrap_or_else(|_| "off".into())
 }
 
-/// Builds a 256×3 (768-element) 16-bit GDI gamma ramp lifting dark shadows while preserving white (65535).
-pub fn build_shadow_boost_ramp(level: &str) -> Vec<u16> {
+pub fn current_eye_care() -> String {
+    gamma_state()
+        .lock()
+        .map(|g| g.eye_care.clone())
+        .unwrap_or_else(|_| "off".into())
+}
+
+/// Builds a 256×3 (768-element) 16-bit GDI gamma ramp composing Shadow Boost with Eye Care tint.
+pub fn build_display_gamma_ramp(shadow_level: &str, eye_care_mode: &str) -> Vec<u16> {
     let mut ramp = vec![0u16; 768];
-    let lower = level.trim().to_ascii_lowercase();
-    if lower != "soft" && lower != "strong" {
-        for i in 0..256 {
-            let v = (i * 257) as u16;
-            ramp[i] = v;
-            ramp[256 + i] = v;
-            ramp[512 + i] = v;
-        }
-        return ramp;
-    }
+    let lower = shadow_level.trim().to_ascii_lowercase();
+    let eye = normalize_eye_care(eye_care_mode);
+    let (r_gain, g_gain, b_gain) = eye_care_gains(eye);
+    let has_shadow = lower == "soft" || lower == "strong";
 
     let (gamma, gamma_weight, toe_lift) = if lower == "strong" {
         (0.62_f64, 0.78_f64, 0.085_f64)
@@ -466,28 +533,40 @@ pub fn build_shadow_boost_ramp(level: &str) -> Vec<u16> {
     };
     let linear_weight = 1.0 - gamma_weight;
 
-    let mut prev: u16 = 0;
+    let mut prev_r: u16 = 0;
+    let mut prev_g: u16 = 0;
+    let mut prev_b: u16 = 0;
     for i in 0..256 {
         let x = i as f64 / 255.0;
-        let y = x.powf(gamma) * gamma_weight + x * linear_weight + toe_lift * (1.0 - x).powi(3);
-        let scaled = if i == 255 {
-            65535
+        let base_y = if has_shadow {
+            if i == 255 {
+                1.0
+            } else {
+                (x.powf(gamma) * gamma_weight + x * linear_weight + toe_lift * (1.0 - x).powi(3))
+                    .clamp(0.0, 1.0)
+            }
         } else {
-            (y.clamp(0.0, 1.0) * 65535.0).round() as u16
+            x
         };
-        let v = scaled.max(prev);
-        prev = v;
-        ramp[i] = v;
-        ramp[256 + i] = v;
-        ramp[512 + i] = v;
+        let encode = |v: f64, prev: &mut u16| -> u16 {
+            let scaled = (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+            let mono = scaled.max(*prev);
+            *prev = mono;
+            mono
+        };
+        ramp[i] = encode(base_y * r_gain, &mut prev_r);
+        ramp[256 + i] = encode(base_y * g_gain, &mut prev_g);
+        ramp[512 + i] = encode(base_y * b_gain, &mut prev_b);
     }
-    ramp[255] = 65535;
-    ramp[256 + 255] = 65535;
-    ramp[512 + 255] = 65535;
     ramp
 }
 
-pub fn set_shadow_boost(level: &str) -> Result<(), String> {
+/// Builds a 256×3 (768-element) 16-bit GDI gamma ramp lifting dark shadows while preserving white (65535).
+pub fn build_shadow_boost_ramp(level: &str) -> Vec<u16> {
+    build_display_gamma_ramp(level, "off")
+}
+
+fn apply_gamma_locked(guard: &mut GammaState, next_shadow: &str, next_eye: &str) -> Result<(), String> {
     use windows::core::PCWSTR;
     use windows::Win32::Graphics::Gdi::{CreateDCW, DeleteDC};
 
@@ -497,54 +576,80 @@ pub fn set_shadow_boost(level: &str) -> Result<(), String> {
         fn SetDeviceGammaRamp(hdc: *mut std::ffi::c_void, lp_ramp: *const u16) -> i32;
     }
 
-    let canonical = match level.trim().to_ascii_lowercase().as_str() {
-        "soft" => "soft",
-        "strong" => "strong",
-        _ => "off",
-    };
     let dev_name = win32::get_built_in_display_info()
         .map(|i| i.gdi_name)
         .unwrap_or_else(|| r"\\.\DISPLAY1".into());
     let dev_w: Vec<u16> = dev_name.encode_utf16().chain(std::iter::once(0)).collect();
-
-    let mut guard = shadow_state()
-        .lock()
-        .map_err(|_| "Shadow boost lock poisoned".to_string())?;
 
     unsafe {
         let hdc = CreateDCW(PCWSTR::null(), PCWSTR(dev_w.as_ptr()), PCWSTR::null(), None);
         if hdc.is_invalid() {
             return Err("Could not open built-in display DC".into());
         }
-        if canonical == "off" {
+        if next_shadow == "off" && next_eye == "off" {
             let restore = guard
-                .1
+                .baseline
                 .take()
-                .unwrap_or_else(|| build_shadow_boost_ramp("off"));
+                .unwrap_or_else(|| build_display_gamma_ramp("off", "off"));
             let ok = SetDeviceGammaRamp(hdc.0, restore.as_ptr()) != 0;
             let _ = DeleteDC(hdc);
             if !ok {
                 return Err("SetDeviceGammaRamp failed to restore gamma".into());
             }
-            guard.0 = "off".into();
+            guard.shadow_boost = "off".into();
+            guard.eye_care = "off".into();
             return Ok(());
         }
 
-        if guard.1.is_none() {
+        if guard.baseline.is_none() {
             let mut baseline = vec![0u16; 768];
             if GetDeviceGammaRamp(hdc.0, baseline.as_mut_ptr()) != 0 {
-                guard.1 = Some(baseline);
+                guard.baseline = Some(baseline);
             }
         }
-        let ramp = build_shadow_boost_ramp(canonical);
+        let ramp = build_display_gamma_ramp(next_shadow, next_eye);
         let ok = SetDeviceGammaRamp(hdc.0, ramp.as_ptr()) != 0;
         let _ = DeleteDC(hdc);
         if !ok {
             return Err("Display driver blocked 1D gamma ramp (e.g. HDR/ACM active)".into());
         }
-        guard.0 = canonical.into();
+        guard.shadow_boost = next_shadow.into();
+        guard.eye_care = next_eye.into();
     }
     Ok(())
+}
+
+pub fn set_shadow_boost(level: &str) -> Result<(), String> {
+    let canonical = match level.trim().to_ascii_lowercase().as_str() {
+        "soft" => "soft",
+        "strong" => "strong",
+        _ => "off",
+    };
+    let mut guard = gamma_state()
+        .lock()
+        .map_err(|_| "Display gamma lock poisoned".to_string())?;
+    let eye = guard.eye_care.clone();
+    apply_gamma_locked(&mut guard, canonical, &eye)
+}
+
+pub fn set_eye_care(mode: &str) -> Result<(), String> {
+    let canonical = normalize_eye_care(mode);
+    registry::write_hkcu_string(H_SUPER_KEY, "Display.EyeCare", Some(canonical))?;
+    let mut guard = gamma_state()
+        .lock()
+        .map_err(|_| "Display gamma lock poisoned".to_string())?;
+    let shadow = guard.shadow_boost.clone();
+    apply_gamma_locked(&mut guard, &shadow, canonical)
+}
+
+pub fn reapply_gamma() {
+    if let Ok(mut guard) = gamma_state().lock() {
+        let s = guard.shadow_boost.clone();
+        let e = guard.eye_care.clone();
+        if s != "off" || e != "off" {
+            let _ = apply_gamma_locked(&mut guard, &s, &e);
+        }
+    }
 }
 
 // ---- Per-User WCS .icc / .icm Color Profile Association ----
@@ -709,5 +814,24 @@ mod tests {
             assert_eq!(ramp[511], 65535);
             assert_eq!(ramp[767], 65535);
         }
+    }
+
+    #[test]
+    fn skips_auto_rate_in_fullscreen_only_when_enabled() {
+        assert!(should_skip_auto_rate(true, true));
+        assert!(!should_skip_auto_rate(true, false));
+        assert!(!should_skip_auto_rate(false, true));
+        assert!(!should_skip_auto_rate(false, false));
+    }
+
+    #[test]
+    fn composes_eye_care_and_shadow_boost_without_overwriting() {
+        let warm = build_display_gamma_ramp("off", "warm");
+        let warm_and_strong = build_display_gamma_ramp("strong", "warm");
+        assert_eq!(warm[255], 65535);
+        assert_eq!(warm[511], 65535);
+        assert!(warm[767] < 60000); // Blue channel reduced cleanly in warm mode
+        assert!(warm_and_strong[32] > warm[32]); // Shadow lift preserved while keeping warm tint
+        assert!(warm_and_strong[767] < 60000);
     }
 }

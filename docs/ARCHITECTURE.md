@@ -4,7 +4,7 @@
 
 ## Goals
 
-- **Zero runtime bloat**: No .NET runtime, no Electron, no WebView2, and no background Windows services. One ~2.7 MB `HSuper.exe` handles the UI, tray, OSD, installer, and elevated helper modes.
+- **Zero runtime bloat**: No .NET runtime, no Electron, no WebView2, and no background Windows services. One ~3.1 MB `HSuper.exe` handles the UI, tray, OSD, metrics, installer, and elevated helper modes.
 - **Near-zero idle footprint**: Event-driven WMI/power listeners, persistent COM/WMI worker session, adaptive sensor polling (3 s active -> 10 s idle), Windows 11 EcoQoS Efficiency Mode, and `EmptyWorkingSet` when hidden in the tray (~0.2 MB working set).
 - **Multi-model resilience**: Probe hardware capabilities instead of hardcoding one laptop, fall back gracefully on older HONOR/HUAWEI platforms, and never crash if optional vendor DLLs (`nvapi64.dll`, `nvml.dll`, `ControlLib.dll`) or OEM WMI drivers are absent.
 
@@ -23,16 +23,18 @@ src/
 │   └── privileged.rs  # Elevated `--set-*` helper command dispatcher
 ├── native/            # OS & driver FFI wrappers
 │   ├── wmi.rs         # Persistent OemWmiSession worker + OemWMIEvent listener
-│   ├── win32.rs       # EcoQoS, working set trim, elevation, dialogs, NVAPI/NVML loaders
+│   ├── win32/         # Modular Win32 APIs (power, gpu, display_input, hid_dialogs, process)
 │   ├── battery.rs     # IOCTL_BATTERY_* capacity, wear, cycle count, charge rate
 │   ├── registry.rs    # HKCU\Software\HSuper & HKLM hardware registry helpers
 │   └── hardening.rs   # DLL search-path hardening
 ├── features/          # Feature modules (charge_limit, performance_mode, power_tuning,
-│                      # cooling, fan_diagnostics, gpu_mux, gpu_oc, display, keyboard_light,
-│                      # fn_lock, hotkeys, touchpad, devices, keep_awake, clipboard,
+│                      # cooling, fan_diagnostics, gpu_mux, gpu_oc, display, external_display,
+│                      # keyboard_light, fn_lock, hotkeys, custom_binds, win_key_lock,
+│                      # touchpad, audio, devices, metrics, keep_awake, clipboard,
 │                      # app_profiles, pc_manager_compat, schedule, drivers)
 ├── maintenance/       # installer, autostart, updater, backup, logger, self_test
-└── ui/                # main_window, setup_window, osd_window, clipboard_window, tray_menu
+└── ui/                # main_window/ (home, power_cooling, input_display, metrics, system_tools),
+                       # setup_window, osd_window, clipboard_window, tray_menu, widgets.rs
 assets/
 ├── icon.ico           # App & tray icon
 ├── osd/*.alpha        # Embedded 48x48 alpha masks for Direct2D OSD power icons
@@ -48,7 +50,7 @@ assets/
 | `HSuper.exe` (outside `Program Files\HSuper`) | Launches the **Setup wizard** (Install if not installed, Update if another copy is already installed). |
 | `HSuper.exe --tray` (installed copy) | Starts silently in the system tray in EcoQoS Efficiency Mode (used by Task Scheduler at logon). |
 | `HSuper.exe` (installed copy) | Opens the main window — or signals `Local\HSuperShow` to bring the already-running instance to the front. |
-| `HSuper.exe --install <start>,<rec>` | Runs elevated installation silently (e.g. `1,1` = start with Windows + recommended settings). |
+| `HSuper.exe --install <start>,<rec>[,<oem>]` | Runs elevated installation silently (e.g. `1,1,1` = start with Windows + recommended + disable OEM services). |
 | `HSuper.exe --uninstall <keep>,<reset>` | Runs elevated uninstallation silently (e.g. `0,0` = remove settings, leave charge limit as-is). |
 | `HSuper.exe --set-<feature> <value>` | Executes a single privileged hardware/registry action and exits. |
 | `HSuper.exe --self-test` | Runs non-destructive runtime diagnostics (WMI, specs, battery, display, i18n, Direct2D, Wi-Fi, memory) and exits `0`/`1`. |
@@ -58,9 +60,10 @@ assets/
 - **UI / Reactor thread**: Runs the `windows-reactor` WinUI 3 event loop for the main window, setup window, and tray icon.
 - **Hidden Win32 message bridge (`HSuperReactorBridge`)**: Receives `WM_POWERBROADCAST` (`PBT_APMPOWERSTATUSCHANGE`, `PBT_APMRESUMEAUTOMATIC`, `PBT_APMRESUMESUSPEND`), classic tray menu messages, and cross-thread refresh/OSD notifications.
 - **Persistent `OemWmiSession` worker (`src/native/wmi.rs`)**: Holds an open COM/WMI `IWbemServices` connection, `OemWMIMethod` signature, and `BSTR` names on a dedicated MTA thread. All BIOS queries serialize over a channel, avoiding repeated `CoInitializeEx` + `ConnectServer` + `GetObject` overhead, with automatic reconnect on WMI error.
-- **`OemWMIEvent` listener thread**: Subscribes to `root\wmi` hardware hotkey/OSD events and dispatches them with 400 ms debounce.
+- **`OemWMIEvent` listener & input hooks**: Subscribes to `root\wmi` hardware hotkey/OSD events with 400 ms debounce; dedicated low-level keyboard hook thread (`WH_KEYBOARD_LL`) handles **Win-key lock** (`Ctrl+Win` chord) and user-defined 1–3 key **Custom keybinds** with injected-replay suppression.
+- **On-demand Metrics sampler (`src/features/metrics.rs`)**: Runs only while the user starts recording (`1s–30s`), renders double-buffered RGBA PNG graphs off the UI controls for `<1 ms` hover, flushes optional CSV logs on schedule, and mirrors active sensors to `HKCU\Software\HWiNFO64\Sensors\Custom\H-Super`.
 - **Single-instance / Quit waiters**: Background wait threads on `Local\HSuperShow` and `Local\HSuperQuit` so re-launching `HSuper.exe` focuses the window and updates shut down the old process cleanly.
-- **Short-lived background workers**: Async driver catalog lookups, driver backups, battery report generation, and weekly GitHub release checks run off the UI thread and report back via `ctx.completion()`.
+- **Short-lived background workers**: Async streaming driver downloads & nested `.zip` unpacking, driver backups, battery report generation, and weekly GitHub release checks run off the UI thread and report back via `ctx.completion()`.
 
 ## Hardware access
 
@@ -68,7 +71,8 @@ assets/
 - **Battery**: Direct `DeviceIoControl` (`IOCTL_BATTERY_QUERY_TAG`, `IOCTL_BATTERY_QUERY_INFORMATION`, `IOCTL_BATTERY_QUERY_STATUS`) — no admin rights needed.
 - **Wi-Fi**: Native `iphlpapi.dll!GetIfTable2` (`MIB_IF_ROW2`, `PhysicalMediumType == 9`) for sub-millisecond adapter status without spawning PowerShell.
 - **GPU**: Dynamic `LoadLibraryW` for `nvml.dll` (live power/clock) and `nvapi64.dll` (DRS profiles & P-State 2.0 offsets).
-- **Display & Color**: `ChangeDisplaySettingsExW`, `DisplayConfig`, and dynamic Intel `ControlLib.dll`.
+- **Display & Color**: `ChangeDisplaySettingsExW`, `DisplayConfig`, GDI 1D gamma ramps (Shadow Boost & Eye Care), `mscms.dll` per-user `.icc`/`.icm` profiles, `dxva2.dll` external monitor DDC/CI brightness, and dynamic Intel `ControlLib.dll`.
+- **Audio**: `MMDeviceEnumerator` + `IPolicyConfig` endpoint switching (`src/features/audio.rs`) and Realtek APO microphone scene configuration.
 - **Touchpad**: BIOS `02 10`, Goodix vendor HID (`0xFF00/0x01`), and `HID_DEVICE_UP:000D_U:0005` PnP fallback.
 
 ## User interface & Direct2D OSD
@@ -92,4 +96,4 @@ cargo build --release
 .\target\release\HSuper.exe --self-test
 ```
 
-`Cargo.toml` configures `[profile.release]` with `lto = true`, `codegen-units = 1`, `opt-level = "s"`, `strip = true`, and `panic = "abort"`, producing a ~2.7 MB standalone executable.
+`Cargo.toml` configures `[profile.release]` with `lto = true`, `codegen-units = 1`, `opt-level = "s"`, `strip = true`, and `panic = "abort"`, producing a ~3.1 MB standalone executable.

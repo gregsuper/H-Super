@@ -66,15 +66,18 @@ pub enum TrayPlacement {
     Hidden,
 }
 
+fn parse_id_list(raw: Option<&str>) -> Vec<String> {
+    raw.map(|raw| {
+        raw.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 fn read_id_list(key: &str) -> Vec<String> {
-    registry::read_hkcu_string(registry::H_SUPER_KEY, key)
-        .map(|raw| {
-            raw.split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
+    parse_id_list(registry::read_hkcu_string(registry::H_SUPER_KEY, key).as_deref())
 }
 
 fn write_id_list(key: &str, items: &[String]) {
@@ -90,10 +93,10 @@ fn write_id_list(key: &str, items: &[String]) {
     );
 }
 
-pub fn item_placement(id: &str) -> TrayPlacement {
-    if read_id_list(TRAY_HIDDEN_KEY).iter().any(|s| s == id) {
+fn item_placement_in(id: &str, hidden: &[String], more: &[String]) -> TrayPlacement {
+    if hidden.iter().any(|s| s == id) {
         TrayPlacement::Hidden
-    } else if read_id_list(TRAY_MORE_KEY).iter().any(|s| s == id) {
+    } else if more.iter().any(|s| s == id) {
         TrayPlacement::More
     } else {
         // Default new secondary tools into the "More settings" child submenu so the main menu stays clean
@@ -102,6 +105,12 @@ pub fn item_placement(id: &str) -> TrayPlacement {
             _ => TrayPlacement::Main,
         }
     }
+}
+
+pub fn item_placement(id: &str) -> TrayPlacement {
+    let hidden = read_id_list(TRAY_HIDDEN_KEY);
+    let more = read_id_list(TRAY_MORE_KEY);
+    item_placement_in(id, &hidden, &more)
 }
 
 pub fn set_item_placement(id: &str, placement: TrayPlacement) {
@@ -133,17 +142,26 @@ pub fn set_item_visible(id: &str, visible: bool) {
     );
 }
 
+fn push_placed_with(
+    placement: TrayPlacement,
+    entry: TrayEntry,
+    main_target: &mut Vec<TrayEntry>,
+    more_target: &mut Vec<TrayEntry>,
+) {
+    match placement {
+        TrayPlacement::Main => main_target.push(entry),
+        TrayPlacement::More => more_target.push(entry),
+        TrayPlacement::Hidden => {}
+    }
+}
+
 fn push_placed(
     id: &str,
     entry: TrayEntry,
     main_target: &mut Vec<TrayEntry>,
     more_target: &mut Vec<TrayEntry>,
 ) {
-    match item_placement(id) {
-        TrayPlacement::Main => main_target.push(entry),
-        TrayPlacement::More => more_target.push(entry),
-        TrayPlacement::Hidden => {}
-    }
+    push_placed_with(item_placement(id), entry, main_target, more_target);
 }
 
 pub fn collect_entries() -> Vec<TrayEntry> {
@@ -860,13 +878,30 @@ mod tests {
         ] {
             main.clear();
             more.clear();
-            match placement {
-                TrayPlacement::Main => main.push(mk("startup")),
-                TrayPlacement::More => more.push(mk("startup")),
-                TrayPlacement::Hidden => {}
-            }
+            push_placed_with(placement, mk("startup"), &mut main, &mut more);
             assert_eq!(main.len(), expect_main);
             assert_eq!(more.len(), expect_more);
         }
+    }
+
+    #[test]
+    fn parses_id_lists_and_resolves_default_and_priority_placements() {
+        assert!(parse_id_list(None).is_empty());
+        assert_eq!(
+            parse_id_list(Some(" startup , , cpu_turbo ,  wifi ")),
+            vec!["startup", "cpu_turbo", "wifi"]
+        );
+
+        // Secondary tools default to More, primary items default to Main
+        assert_eq!(item_placement_in("cpu_turbo", &[], &[]), TrayPlacement::More);
+        assert_eq!(item_placement_in("shadow_boost", &[], &[]), TrayPlacement::More);
+        assert_eq!(item_placement_in("startup", &[], &[]), TrayPlacement::Main);
+
+        // Hidden takes precedence over More
+        let hidden = vec!["cpu_turbo".into(), "startup".into()];
+        let more = vec!["cpu_turbo".into(), "wifi".into()];
+        assert_eq!(item_placement_in("cpu_turbo", &hidden, &more), TrayPlacement::Hidden);
+        assert_eq!(item_placement_in("startup", &hidden, &more), TrayPlacement::Hidden);
+        assert_eq!(item_placement_in("wifi", &hidden, &more), TrayPlacement::More);
     }
 }

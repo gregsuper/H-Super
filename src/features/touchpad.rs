@@ -11,6 +11,7 @@ pub enum TouchpadCmd {
     Vibration = 0x02,
     BrightnessEdge = 0x07,
     VolumeEdge = 0x08,
+    WindowCorners = 0x0A,
     KnuckleScreenshot = 0x0B,
 }
 
@@ -90,6 +91,11 @@ pub fn set_knuckle_screenshot(on: bool) -> Result<(), String> {
     registry::write_hkcu_flag(H_SUPER_KEY, "Touchpad.KnuckleScreenshot", Some(on))
 }
 
+pub fn set_window_corners(on: bool) -> Result<(), String> {
+    send(TouchpadCmd::WindowCorners, if on { 1 } else { 0 })?;
+    registry::write_hkcu_flag(H_SUPER_KEY, "Touchpad.WindowCorners", Some(on))
+}
+
 pub fn reapply() {
     if !is_present() {
         return;
@@ -106,6 +112,9 @@ pub fn reapply() {
     if let Some(v) = registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.Edge.Volume") {
         let _ = send(TouchpadCmd::VolumeEdge, if v { 1 } else { 0 });
     }
+    if let Some(wc) = registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.WindowCorners") {
+        let _ = send(TouchpadCmd::WindowCorners, if wc { 1 } else { 0 });
+    }
     if let Some(k) = registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.KnuckleScreenshot") {
         let _ = send(TouchpadCmd::KnuckleScreenshot, if k { 1 } else { 0 });
     }
@@ -113,24 +122,21 @@ pub fn reapply() {
 
 /// Steps display brightness up (`up = true`) or down (`up = false`).
 /// Tries HONOR ACPI-WMI `06 35 <0|1>` first (native firmware step + Windows OSD),
-/// and falls back to `WmiMonitorBrightnessMethods.WmiSetBrightness` (±3%) if unavailable.
-fn step_brightness(up: bool) {
-    use std::os::windows::process::CommandExt;
+/// and falls back to native `WmiMonitorBrightnessMethods.WmiSetBrightness` (±3%)
+/// plus external DDC/CI monitor sync if no internal WMI brightness panel responds.
+pub fn step_brightness(up: bool) {
     let dir = if up { 0u8 } else { 1u8 };
     if crate::hardware::bios::try_run(crate::hardware::bios::command(0x06, 0x35, &[dir])).is_some()
     {
         return;
     }
     let delta: i32 = if up { 3 } else { -3 };
-    let script = format!(
-        "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1; \
-         $w = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; \
-         if ($m -and $w) {{ $next = [Math]::Clamp([int]$m.CurrentBrightness + ({delta}), 0, 100); $w | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{ Timeout = 0; Brightness = [byte]$next }} | Out-Null }}"
-    );
-    let _ = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-        .creation_flags(0x0800_0000)
-        .status();
+    if let Some(cur) = crate::native::wmi::read_display_brightness() {
+        let next = (i32::from(cur) + delta).clamp(0, 100) as u8;
+        let _ = crate::native::wmi::set_display_brightness(next);
+    } else {
+        crate::features::external_display::step_all_if_synced(delta);
+    }
 }
 
 /// Starts background HID event readers for left-edge brightness swipe (`0x03`),
@@ -172,6 +178,7 @@ pub fn start_event_listeners() {
                 .checked_sub(std::time::Duration::from_secs(1))
                 .unwrap_or_else(std::time::Instant::now);
             let mut last_vol_step = last_bright_step;
+            let mut last_corner = last_bright_step;
 
             while let Ok(n) = file.read(&mut buf) {
                 if n == 0 {
@@ -206,6 +213,14 @@ pub fn start_event_listeners() {
                             let _ = win32::open_shell_target("ms-screenclip:");
                         }
                     }
+                    0x08 | 0x09 if buf[2] == 0
+                        && registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.WindowCorners")
+                            .unwrap_or(false)
+                            && last_corner.elapsed().as_millis() >= 400
+                        => {
+                            last_corner = std::time::Instant::now();
+                            win32::handle_active_window_corner(buf[1] == 0x08);
+                        }
                     _ => {}
                 }
             }

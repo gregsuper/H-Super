@@ -268,7 +268,7 @@ fn read_clipboard_image() -> Option<ClipboardImage> {
             let handle = GetClipboardData(CF_DIB).ok()?;
             let hglobal = HGLOBAL(handle.0);
             let size = GlobalSize(hglobal);
-            if size < 40 || size > MAX_DIB_BYTES {
+            if !(40..=MAX_DIB_BYTES).contains(&size) {
                 return None;
             }
             let ptr = GlobalLock(hglobal) as *const u8;
@@ -306,7 +306,7 @@ fn decode_dib_to_image(dib: Vec<u8>) -> Option<ClipboardImage> {
     // BI_BITFIELDS (3) adds 12 bytes of masks right after a 40-byte BITMAPINFOHEADER
     let extra_masks = if header_size == 40 && compression == 3 { 12 } else { 0 };
     let pixel_offset = header_size + extra_masks + clr_used * 4;
-    let stride = (((width as usize) * (bpp as usize) + 31) / 32) * 4;
+    let stride = ((width as usize) * (bpp as usize)).div_ceil(32) * 4;
     if pixel_offset + stride * (height as usize) > dib.len() {
         return None;
     }
@@ -424,7 +424,7 @@ mod tests {
         dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
         dib[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
         dib[16..20].copy_from_slice(&0u32.to_le_bytes()); // BI_RGB
-        for px in dib[40..].chunks_exact_mut(4) {
+        for px in dib[40..].as_chunks_mut::<4>().0 {
             px.copy_from_slice(&bgra);
         }
         dib

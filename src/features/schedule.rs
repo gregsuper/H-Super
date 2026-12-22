@@ -13,7 +13,7 @@ pub fn should_be_on(hour: u32, start_hour: u32, end_hour: u32) -> bool {
     }
 }
 
-pub fn desired_level<'a>(hour: u32, start_hour: u32, end_hour: u32, level: &'a str) -> &'a str {
+pub fn desired_level(hour: u32, start_hour: u32, end_hour: u32, level: &str) -> &str {
     if should_be_on(hour, start_hour, end_hour) {
         level
     } else {

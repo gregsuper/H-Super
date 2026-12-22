@@ -5,3 +5,4 @@ pub mod setup_window;
 pub mod clipboard_window;
 pub mod osd_window;
 pub mod tray_menu;
+pub mod widgets;

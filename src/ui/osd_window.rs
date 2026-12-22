@@ -424,7 +424,7 @@ fn capture_screen_bgra(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
             let slice = core::slice::from_raw_parts(bits as *const u8, byte_len);
             let mut v = slice.to_vec();
             // Ensure opaque alpha = 255 in captured desktop pixels
-            for px in v.chunks_exact_mut(4) {
+            for px in v.as_chunks_mut::<4>().0 {
                 px[3] = 255;
             }
             Some(v)
@@ -517,6 +517,7 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_layered(
     st: &mut OsdState,
     win_x: i32,
@@ -1075,7 +1076,7 @@ mod tests {
         ] {
             let mask = icon.alpha_mask().expect("power icon must have alpha mask");
             assert_eq!(mask.len(), expected_len);
-            assert!(mask.iter().any(|&a| a == 0), "mask should have transparent pixels");
+            assert!(mask.contains(&0), "mask should have transparent pixels");
             assert!(mask.iter().any(|&a| a > 200), "mask should have opaque pixels");
         }
         assert!(PopupIcon::Camera.alpha_mask().is_none());
@@ -1099,11 +1100,11 @@ mod tests {
     #[test]
     fn blur_preserves_uniform_image_and_handles_small_sizes() {
         let mut buf = vec![0u8; 16 * 16 * 4];
-        for px in buf.chunks_exact_mut(4) {
+        for px in buf.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[0x80, 0x80, 0x80, 0xFF]);
         }
         blur_bgra_3pass(&mut buf, 16, 16, 4);
-        assert!(buf.chunks_exact(4).all(|px| px == [0x80, 0x80, 0x80, 0xFF]));
+        assert!(buf.as_chunks::<4>().0.iter().all(|px| *px == [0x80, 0x80, 0x80, 0xFF]));
 
         let mut tiny = vec![0x40, 0x40, 0x40, 0xFF];
         blur_bgra_3pass(&mut tiny, 1, 1, 2);

@@ -2,6 +2,8 @@ use crate::native::registry;
 use crate::native::win32;
 use serde::Serialize;
 use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const LAPTOP_BRANCH: &str = "CMCG10000120";
@@ -101,13 +103,20 @@ fn curl_get(url: &str) -> Result<String, String> {
 }
 
 fn winhttp_get_bytes(url: &str) -> Result<Vec<u8>, String> {
+    winhttp_get_bytes_with_progress(url, |_, _| {})
+}
+
+fn winhttp_get_bytes_with_progress<F>(url: &str, mut on_progress: F) -> Result<Vec<u8>, String>
+where
+    F: FnMut(u64, Option<u64>),
+{
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
         WinHttpSendRequest, URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_QUERY_STATUS_CODE,
+        WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_CONTENT_LENGTH,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
 
     let wurl = HSTRING::from(url);
@@ -198,7 +207,34 @@ fn winhttp_get_bytes(url: &str) -> Result<Vec<u8>, String> {
             return Err(format!("HTTP {status_code}"));
         }
 
-        let mut data = Vec::new();
+        let mut total_bytes: Option<u64> = None;
+        let mut cl_buf = [0u16; 32];
+        let mut cl_len = (cl_buf.len() * 2) as u32;
+        if WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_CONTENT_LENGTH,
+            PCWSTR::null(),
+            Some(cl_buf.as_mut_ptr() as *mut _),
+            &mut cl_len,
+            std::ptr::null_mut(),
+        )
+        .is_ok()
+        {
+            let chars = (cl_len as usize) / 2;
+            let raw_cl = String::from_utf16_lossy(&cl_buf[..chars.min(cl_buf.len())]);
+            if let Ok(len) = raw_cl.trim_matches('\0').trim().parse::<u64>() {
+                if len > 0 {
+                    total_bytes = Some(len);
+                }
+            }
+        }
+        on_progress(0, total_bytes);
+
+        let mut data = match total_bytes {
+            Some(len) if len <= 512 * 1024 * 1024 => Vec::with_capacity(len as usize),
+            _ => Vec::new(),
+        };
+        let mut last_reported = 0usize;
         loop {
             let mut avail = 0u32;
             if WinHttpQueryDataAvailable(req, &mut avail).is_err() || avail == 0 {
@@ -212,7 +248,12 @@ fn winhttp_get_bytes(url: &str) -> Result<Vec<u8>, String> {
                 break;
             }
             data.extend_from_slice(&chunk[..read as usize]);
+            if data.len().saturating_sub(last_reported) >= 65_536 {
+                last_reported = data.len();
+                on_progress(data.len() as u64, total_bytes);
+            }
         }
+        on_progress(data.len() as u64, total_bytes);
 
         let _ = WinHttpCloseHandle(req);
         let _ = WinHttpCloseHandle(conn);
@@ -447,24 +488,82 @@ fn is_newer_version(remote: &str, installed: &str) -> bool {
     false
 }
 
-fn read_installed_driver_versions() -> Vec<Vec<u32>> {
-    let mut versions = Vec::new();
+#[derive(Debug, Clone)]
+struct InstalledDriverEntry {
+    version: Vec<u32>,
+    date_yyyymmdd: Option<u32>,
+    class_guid: String,
+    desc_lower: String,
+}
+
+fn parse_remote_yyyymmdd(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 8 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let y: u32 = trimmed[0..4].parse().ok()?;
+    let m: u32 = trimmed[4..6].parse().ok()?;
+    let d: u32 = trimmed[6..8].parse().ok()?;
+    if (2000..=2099).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+        Some(y * 10_000 + m * 100 + d)
+    } else {
+        None
+    }
+}
+
+fn parse_windows_driver_date(raw: &str) -> Option<u32> {
+    let parts: Vec<u32> = raw
+        .trim()
+        .split(['-', '/', '.'])
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.trim().parse::<u32>().ok())
+        .collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let (y, m, d) = if parts[0] >= 1990 {
+        (parts[0], parts[1], parts[2])
+    } else if parts[2] >= 1990 {
+        (parts[2], parts[0], parts[1])
+    } else {
+        return None;
+    };
+    if (1990..=2099).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+        Some(y * 10_000 + m * 100 + d)
+    } else {
+        None
+    }
+}
+
+fn read_installed_drivers() -> Vec<InstalledDriverEntry> {
+    let mut entries = Vec::new();
     let base = r"SYSTEM\CurrentControlSet\Control\Class";
     for class_guid in registry::list_hklm_subkeys(base) {
         let class_path = format!(r"{base}\{class_guid}");
+        let guid_lower = class_guid.to_ascii_lowercase();
         for sub in registry::list_hklm_subkeys(&class_path) {
             if sub.len() == 4 && sub.chars().all(|c| c.is_ascii_digit()) {
                 let dev_path = format!(r"{class_path}\{sub}");
                 if let Some(ver) = registry::read_hklm_string(&dev_path, "DriverVersion") {
                     let parsed = parse_version_tuple(&ver);
                     if parsed.len() >= 2 {
-                        versions.push(parsed);
+                        let date_yyyymmdd = registry::read_hklm_string(&dev_path, "DriverDate")
+                            .and_then(|d| parse_windows_driver_date(&d));
+                        let desc_lower = registry::read_hklm_string(&dev_path, "DriverDesc")
+                            .unwrap_or_default()
+                            .to_lowercase();
+                        entries.push(InstalledDriverEntry {
+                            version: parsed,
+                            date_yyyymmdd,
+                            class_guid: guid_lower.clone(),
+                            desc_lower,
+                        });
                     }
                 }
             }
         }
     }
-    versions
+    entries
 }
 
 fn is_already_installed_driver(remote: &str, installed_versions: &[Vec<u32>]) -> bool {
@@ -482,6 +581,147 @@ fn is_already_installed_driver(remote: &str, installed_versions: &[Vec<u32>]) ->
         }
         false
     })
+}
+
+fn is_biometric_package(category: &str, title: &str) -> bool {
+    let joined = format!("{category} {title}").to_lowercase();
+    joined.contains("fingerprint")
+        || joined.contains("biometric")
+        || joined.contains("egis")
+        || joined.contains("отпечаток")
+        || joined.contains("биометр")
+        || joined.contains("指纹")
+}
+
+fn is_date_firmware_covered(
+    category: &str,
+    title: &str,
+    remote_ver: &str,
+    entries: &[InstalledDriverEntry],
+) -> bool {
+    let Some(remote_ymd) = parse_remote_yyyymmdd(remote_ver) else {
+        return false;
+    };
+    if is_biometric_package(category, title) {
+        return entries.iter().any(|e| {
+            let is_bio = e.class_guid == "{53d29ef7-377c-4d14-864b-eb3a85769359}"
+                || e.desc_lower.contains("finger")
+                || e.desc_lower.contains("biometric")
+                || e.desc_lower.contains("egis");
+            is_bio && e.date_yyyymmdd.is_some_and(|d| d >= remote_ymd)
+        });
+    }
+    false
+}
+
+fn normalize_package_family(category: &str, title: &str) -> String {
+    let clean = |s: &str| -> String {
+        let mapped: String = s
+            .to_lowercase()
+            .chars()
+            .map(|c| {
+                if c.is_alphabetic() {
+                    c
+                } else {
+                    ' '
+                }
+            })
+            .collect();
+        mapped.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    format!("{}|{}", clean(category), clean(title))
+}
+
+fn upsert_installed_package_store(
+    existing: Option<&str>,
+    category: &str,
+    title: &str,
+    version: &str,
+) -> String {
+    let family = normalize_package_family(category, title);
+    let ver = version.trim().replace(['\t', '\r', '\n'], " ");
+    let mut lines: Vec<String> = Vec::new();
+    let mut replaced = false;
+    if let Some(raw) = existing {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((k, _)) = trimmed.split_once('\t') {
+                if k == family {
+                    if !ver.is_empty() && !replaced {
+                        lines.push(format!("{family}\t{ver}"));
+                        replaced = true;
+                    }
+                    continue;
+                }
+            }
+            lines.push(trimmed.to_string());
+        }
+    }
+    if !ver.is_empty() && !replaced {
+        lines.push(format!("{family}\t{ver}"));
+    }
+    lines.join("\n")
+}
+
+fn is_locally_recorded_package_installed(
+    category: &str,
+    title: &str,
+    remote_ver: &str,
+    stored: Option<&str>,
+) -> bool {
+    let Some(raw) = stored else {
+        return false;
+    };
+    let family = normalize_package_family(category, title);
+    let remote = remote_ver.trim();
+    for line in raw.lines() {
+        if let Some((k, v)) = line.trim().split_once('\t') {
+            if k == family {
+                if v == remote {
+                    return true;
+                }
+                return !is_newer_version(remote, v);
+            }
+        }
+    }
+    false
+}
+
+fn record_installed_package(category: &str, title: &str, version: &str) {
+    if version.trim().is_empty() {
+        return;
+    }
+    let existing = registry::read_hkcu_string(
+        registry::H_SUPER_KEY,
+        "Drivers.InstalledPackages",
+    );
+    let updated = upsert_installed_package_store(existing.as_deref(), category, title, version);
+    let _ = registry::write_hkcu_string(
+        registry::H_SUPER_KEY,
+        "Drivers.InstalledPackages",
+        Some(&updated),
+    );
+}
+
+pub fn prune_recorded_packages(catalog: &mut DriverCatalogResult) {
+    let recorded = registry::read_hkcu_string(
+        registry::H_SUPER_KEY,
+        "Drivers.InstalledPackages",
+    );
+    if recorded.is_none() {
+        return;
+    }
+    catalog.packages.retain(|pkg| {
+        !is_locally_recorded_package_installed(
+            &pkg.category,
+            &pkg.title,
+            &pkg.version,
+            recorded.as_deref(),
+        )
+    });
 }
 
 fn is_excluded_driver_entry(category: &str, title: &str) -> bool {
@@ -546,7 +786,15 @@ pub fn fetch_catalog() -> Result<DriverCatalogResult, String> {
         .cloned()
         .unwrap_or_default();
 
-    let installed_drivers = read_installed_driver_versions();
+    let installed_entries = read_installed_drivers();
+    let installed_versions: Vec<Vec<u32>> = installed_entries
+        .iter()
+        .map(|e| e.version.clone())
+        .collect();
+    let recorded_packages = registry::read_hkcu_string(
+        registry::H_SUPER_KEY,
+        "Drivers.InstalledPackages",
+    );
     let mut packages = Vec::new();
     for cat in cats {
         let cat_id = cat.get("knowTypeId").and_then(|v| v.as_str()).unwrap_or("");
@@ -610,7 +858,14 @@ pub fn fetch_catalog() -> Result<DriverCatalogResult, String> {
                 let already_up_to_date = if is_bios {
                     !is_newer_version(&version, &profile.bios_version)
                 } else {
-                    is_already_installed_driver(&version, &installed_drivers)
+                    is_already_installed_driver(&version, &installed_versions)
+                        || is_date_firmware_covered(cat_name, &title, &version, &installed_entries)
+                        || is_locally_recorded_package_installed(
+                            cat_name,
+                            &title,
+                            &version,
+                            recorded_packages.as_deref(),
+                        )
                 };
                 if !version.is_empty()
                     && !url.is_empty()
@@ -659,7 +914,7 @@ fn is_trusted_driver_url(url: &str) -> bool {
     ];
     !host.is_empty()
         && ALLOWED_SUFFIXES.iter().any(|s| {
-            host == &s[1..] || host.ends_with(s)
+            host == s[1..] || host.ends_with(s)
         })
 }
 
@@ -773,7 +1028,307 @@ pub fn verify_authenticode_signature(path: &std::path::Path) -> Result<(), Strin
     Ok(())
 }
 
-pub fn download_package(url: &str, title: &str) -> Result<String, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriverInstallKind {
+    Executable {
+        exe_path: PathBuf,
+        signed: bool,
+        is_bios: bool,
+    },
+    InfDrivers {
+        dir: PathBuf,
+        inf_count: usize,
+    },
+    FolderOnly {
+        dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverInstallPlan {
+    pub category: String,
+    pub version: String,
+    pub package_path: PathBuf,
+    pub open_dir: PathBuf,
+    pub kind: DriverInstallKind,
+}
+
+#[derive(Debug, Clone, Default)]
+pub enum DriverInstallStatus {
+    #[default]
+    Idle,
+    Downloading {
+        title: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    Extracting {
+        title: String,
+    },
+    ReadyToInstall {
+        title: String,
+        plan: DriverInstallPlan,
+    },
+    Installing {
+        title: String,
+    },
+}
+
+#[derive(Default)]
+struct InstallSlot {
+    generation: u64,
+    status: DriverInstallStatus,
+}
+
+fn install_lock() -> &'static Mutex<InstallSlot> {
+    static LOCK: OnceLock<Mutex<InstallSlot>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(InstallSlot::default()))
+}
+
+pub fn install_status() -> DriverInstallStatus {
+    install_lock()
+        .lock()
+        .map(|s| s.status.clone())
+        .unwrap_or_default()
+}
+
+pub fn is_install_busy() -> bool {
+    matches!(
+        install_status(),
+        DriverInstallStatus::Downloading { .. }
+            | DriverInstallStatus::Extracting { .. }
+            | DriverInstallStatus::Installing { .. }
+    )
+}
+
+pub fn clear_install_status() {
+    if let Ok(mut s) = install_lock().lock() {
+        s.generation = s.generation.wrapping_add(1);
+        s.status = DriverInstallStatus::Idle;
+    }
+}
+
+fn is_bios_package(title: &str, category: &str) -> bool {
+    let joined = format!("{title} {category}").to_ascii_lowercase();
+    joined.contains("bios") || joined.contains("uefi") || joined.contains("system firmware")
+}
+
+fn collect_extracted_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Ok(meta) = std::fs::symlink_metadata(&p) {
+                    if meta.file_type().is_symlink() {
+                        continue;
+                    }
+                    if meta.is_dir() {
+                        stack.push(p);
+                    } else if meta.is_file() {
+                        files.push(p);
+                    }
+                }
+            }
+        }
+    }
+    files
+}
+
+fn select_best_installer_from_paths(root: &Path, files: &[PathBuf]) -> (Option<PathBuf>, usize) {
+    let mut inf_count = 0usize;
+    let mut best_exe: Option<(i32, usize, PathBuf)> = None;
+
+    for path in files {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext == "inf" {
+            inf_count += 1;
+            continue;
+        }
+        if ext != "exe" && ext != "msi" {
+            continue;
+        }
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase())
+            .unwrap_or_default();
+        if fname.starts_with("unins")
+            || fname.contains("vcredist")
+            || fname.contains("vc_redist")
+            || fname.contains("dxsetup")
+        {
+            continue;
+        }
+        let depth = path
+            .strip_prefix(root)
+            .map(|rel| rel.components().count())
+            .unwrap_or(99);
+        let rank = if matches!(
+            fname.as_str(),
+            "setup.exe" | "install.exe" | "installer.exe" | "driverinstaller.exe"
+        ) {
+            0
+        } else if fname.contains("setup") || fname.contains("install") || fname.starts_with("dpinst")
+        {
+            1
+        } else if ext == "msi" {
+            2
+        } else {
+            3
+        };
+        let replace = match &best_exe {
+            None => true,
+            Some((br, bd, _)) => (rank, depth) < (*br, *bd),
+        };
+        if replace {
+            best_exe = Some((rank, depth, path.clone()));
+        }
+    }
+
+    (best_exe.map(|(_, _, p)| p), inf_count)
+}
+
+fn extract_single_zip_archive(zip_path: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let _ = std::fs::remove_dir_all(dest_dir);
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("Failed to create extract dir: {e}"))?;
+
+    let z_esc = zip_path.to_string_lossy().replace('\'', "''");
+    let d_esc = dest_dir.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+         $zp = '{z_esc}'; $dp = '{d_esc}'; \
+         $root = [System.IO.Path]::GetFullPath($dp); \
+         if (-not $root.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {{ $root += [System.IO.Path]::DirectorySeparatorChar }}; \
+         $zip = [System.IO.Compression.ZipFile]::OpenRead($zp); \
+         try {{ \
+           foreach ($entry in $zip.Entries) {{ \
+             if ([string]::IsNullOrEmpty($entry.Name)) {{ continue }}; \
+             $target = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($dp, $entry.FullName)); \
+             if (-not $target.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) {{ throw 'Zip-Slip path traversal refused' }}; \
+             $parent = [System.IO.Path]::GetDirectoryName($target); \
+             if ($parent -and -not [System.IO.Directory]::Exists($parent)) {{ [void][System.IO.Directory]::CreateDirectory($parent) }}; \
+             [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true); \
+           }} \
+         }} finally {{ $zip.Dispose() }}"
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to extract zip archive: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let _ = std::fs::remove_dir_all(dest_dir);
+        return Err(if err.is_empty() {
+            format!("Archive extraction failed (code {:?})", out.status.code())
+        } else {
+            err
+        });
+    }
+
+    // Verify all extracted entries stay cleanly inside dest_dir (Zip Slip safety).
+    let canon_root = std::fs::canonicalize(dest_dir)
+        .map_err(|e| format!("Failed to verify extracted folder: {e}"))?;
+    let files = collect_extracted_files(dest_dir);
+    if files.is_empty() {
+        let _ = std::fs::remove_dir_all(dest_dir);
+        return Err("Downloaded archive is empty.".to_string());
+    }
+    for f in &files {
+        let Ok(cf) = std::fs::canonicalize(f) else {
+            let _ = std::fs::remove_dir_all(dest_dir);
+            return Err("Invalid extracted file path.".to_string());
+        };
+        if !cf.starts_with(&canon_root) {
+            let _ = std::fs::remove_dir_all(dest_dir);
+            return Err("Refused archive with path traversal outside destination.".to_string());
+        }
+    }
+    Ok(files)
+}
+
+fn nested_zip_dest_dir(inner_zip: &Path) -> PathBuf {
+    let direct = inner_zip.with_extension("");
+    if !direct.exists() {
+        return direct;
+    }
+    let stem = inner_zip
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("archive");
+    let parent = inner_zip.parent().unwrap_or_else(|| Path::new("."));
+    parent.join(format!("{stem}_extracted"))
+}
+
+/// Extracts a `.zip` archive (and up to 2 nested `.zip` layers, common in HONOR packages)
+/// while enforcing Zip-Slip canonical path containment inside `dest_dir`.
+fn extract_zip_archive(zip_path: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = extract_single_zip_archive(zip_path, dest_dir)?;
+    let canon_root = std::fs::canonicalize(dest_dir)
+        .map_err(|e| format!("Failed to verify extracted folder: {e}"))?;
+    let mut visited_zips = std::collections::HashSet::new();
+
+    const MAX_NESTED_DEPTH: usize = 2;
+    for _ in 0..MAX_NESTED_DEPTH {
+        let nested_zips: Vec<PathBuf> = files
+            .iter()
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            })
+            .filter_map(|p| {
+                let canon = std::fs::canonicalize(p).ok()?;
+                if visited_zips.insert(canon) {
+                    Some(p.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if nested_zips.is_empty() {
+            break;
+        }
+        for inner_zip in nested_zips {
+            let sub_dest = nested_zip_dest_dir(&inner_zip);
+            let nested_files = match extract_single_zip_archive(&inner_zip, &sub_dest) {
+                Ok(nf) => nf,
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(dest_dir);
+                    return Err(e);
+                }
+            };
+            for f in &nested_files {
+                let Ok(cf) = std::fs::canonicalize(f) else {
+                    let _ = std::fs::remove_dir_all(dest_dir);
+                    return Err("Invalid extracted file path.".to_string());
+                };
+                if !cf.starts_with(&canon_root) {
+                    let _ = std::fs::remove_dir_all(dest_dir);
+                    return Err("Refused archive with path traversal outside destination.".to_string());
+                }
+            }
+        }
+        files = collect_extracted_files(dest_dir);
+    }
+
+    Ok(files)
+}
+
+fn prepare_downloaded_package(
+    url: &str,
+    title: &str,
+    category: &str,
+    version: &str,
+    gen: u64,
+) -> Result<(String, DriverInstallPlan), String> {
     if !is_trusted_driver_url(url) {
         return Err("Refused untrusted driver download URL.".to_string());
     }
@@ -781,18 +1336,236 @@ pub fn download_package(url: &str, title: &str) -> Result<String, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp dir: {e}"))?;
     let filename = safe_package_filename(title, url);
     let target = dir.join(&filename);
-    let target_str = target.to_string_lossy().to_string();
 
-    let bytes = winhttp_get_bytes(url)?;
+    let bytes = winhttp_get_bytes_with_progress(url, |downloaded, total| {
+        if let Ok(mut slot) = install_lock().lock() {
+            if slot.generation == gen {
+                slot.status = DriverInstallStatus::Downloading {
+                    title: title.to_string(),
+                    downloaded_bytes: downloaded,
+                    total_bytes: total,
+                };
+            }
+        }
+    })?;
+    if bytes.is_empty() {
+        return Err("Downloaded driver file is empty.".to_string());
+    }
     std::fs::write(&target, &bytes).map_err(|e| format!("Failed to save driver: {e}"))?;
-    if !filename.ends_with(".zip") {
+
+    let is_bios = is_bios_package(title, category);
+    let is_zip = filename.to_ascii_lowercase().ends_with(".zip");
+    let plan = if is_zip {
+        if let Ok(mut slot) = install_lock().lock() {
+            if slot.generation == gen {
+                slot.status = DriverInstallStatus::Extracting {
+                    title: title.to_string(),
+                };
+            }
+        }
+        let stem = target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("driver");
+        let extract_dir = dir.join(format!("{stem}_extracted"));
+        let files = extract_zip_archive(&target, &extract_dir)?;
+        let (best_exe, inf_count) = select_best_installer_from_paths(&extract_dir, &files);
+        let (open_dir, kind) = if let Some(exe) = best_exe {
+            let signed = verify_authenticode_signature(&exe).is_ok();
+            let exe_parent = exe.parent().unwrap_or(&extract_dir).to_path_buf();
+            (
+                exe_parent,
+                DriverInstallKind::Executable {
+                    exe_path: exe,
+                    signed,
+                    is_bios,
+                },
+            )
+        } else if inf_count > 0 {
+            (
+                extract_dir.clone(),
+                DriverInstallKind::InfDrivers {
+                    dir: extract_dir.clone(),
+                    inf_count,
+                },
+            )
+        } else {
+            (
+                extract_dir.clone(),
+                DriverInstallKind::FolderOnly {
+                    dir: extract_dir.clone(),
+                },
+            )
+        };
+        DriverInstallPlan {
+            category: category.to_string(),
+            version: version.to_string(),
+            package_path: target,
+            open_dir,
+            kind,
+        }
+    } else {
         if let Err(err) = verify_authenticode_signature(&target) {
             let _ = std::fs::remove_file(&target);
             return Err(err);
         }
-    }
-    let _ = win32::open_shell_target(&target_str);
-    Ok(target_str)
+        DriverInstallPlan {
+            category: category.to_string(),
+            version: version.to_string(),
+            package_path: target.clone(),
+            open_dir: dir,
+            kind: DriverInstallKind::Executable {
+                exe_path: target,
+                signed: true,
+                is_bios,
+            },
+        }
+    };
+
+    Ok((title.to_string(), plan))
+}
+
+pub fn start_download_async<F>(
+    url: String,
+    title: String,
+    category: String,
+    version: String,
+    on_done: F,
+) -> bool
+where
+    F: FnOnce(Result<(), String>) + Send + 'static,
+{
+    let gen = {
+        let mut slot = match install_lock().lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        if matches!(
+            slot.status,
+            DriverInstallStatus::Downloading { .. }
+                | DriverInstallStatus::Extracting { .. }
+                | DriverInstallStatus::Installing { .. }
+        ) {
+            return false;
+        }
+        slot.generation = slot.generation.wrapping_add(1);
+        slot.status = DriverInstallStatus::Downloading {
+            title: title.clone(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+        };
+        slot.generation
+    };
+
+    std::thread::spawn(move || {
+        let res = prepare_downloaded_package(&url, &title, &category, &version, gen);
+        match res {
+            Ok((ready_title, plan)) => {
+                if let Ok(mut slot) = install_lock().lock() {
+                    if slot.generation == gen {
+                        slot.status = DriverInstallStatus::ReadyToInstall {
+                            title: ready_title,
+                            plan,
+                        };
+                    }
+                }
+                on_done(Ok(()));
+            }
+            Err(e) => {
+                if let Ok(mut slot) = install_lock().lock() {
+                    if slot.generation == gen {
+                        slot.status = DriverInstallStatus::Idle;
+                    }
+                }
+                on_done(Err(e));
+            }
+        }
+    });
+    true
+}
+
+#[derive(Debug, Clone)]
+pub enum InstallOutcome {
+    LaunchedInstaller(String),
+    InstalledInf { count: usize, reboot_required: bool },
+    OpenedFolder,
+}
+
+pub fn start_confirmed_install_async<F>(on_done: F) -> bool
+where
+    F: FnOnce(Result<InstallOutcome, String>) + Send + 'static,
+{
+    let (gen, title, plan) = {
+        let mut slot = match install_lock().lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let DriverInstallStatus::ReadyToInstall { title, plan } = slot.status.clone() else {
+            return false;
+        };
+        slot.generation = slot.generation.wrapping_add(1);
+        slot.status = DriverInstallStatus::Installing {
+            title: title.clone(),
+        };
+        (slot.generation, title, plan)
+    };
+
+    std::thread::spawn(move || {
+        let res = match &plan.kind {
+            DriverInstallKind::Executable { exe_path, .. } => {
+                let fname = exe_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "setup.exe".into());
+                win32::open_shell_target(&exe_path.to_string_lossy())
+                    .map(|_| InstallOutcome::LaunchedInstaller(fname))
+            }
+            DriverInstallKind::InfDrivers { dir, inf_count } => {
+                if win32::is_elevated() {
+                    restore_drivers_from_dir(dir)
+                        .map(|(count, reboot_required)| InstallOutcome::InstalledInf {
+                            count,
+                            reboot_required,
+                        })
+                } else {
+                    crate::hardware::privileged::run_action(
+                        "install-drivers-dir",
+                        &dir.to_string_lossy(),
+                        true,
+                    )
+                    .map(|()| InstallOutcome::InstalledInf {
+                        count: *inf_count,
+                        reboot_required: false,
+                    })
+                }
+            }
+            DriverInstallKind::FolderOnly { dir } => {
+                win32::open_shell_target(&dir.to_string_lossy()).map(|_| InstallOutcome::OpenedFolder)
+            }
+        };
+
+        if let Ok(mut slot) = install_lock().lock() {
+            if slot.generation == gen {
+                match &res {
+                    Ok(InstallOutcome::OpenedFolder) => {
+                        slot.status = DriverInstallStatus::Idle;
+                    }
+                    Ok(_) => {
+                        record_installed_package(&plan.category, &title, &plan.version);
+                        slot.status = DriverInstallStatus::Idle;
+                    }
+                    Err(_) => {
+                        slot.status = DriverInstallStatus::ReadyToInstall {
+                            title,
+                            plan,
+                        };
+                    }
+                }
+            }
+        }
+        on_done(res);
+    });
+    true
 }
 
 /// Restores backed-up drivers from `backup_dir` using `pnputil.exe /add-driver <dir>\*.inf /subdirs /install`.
@@ -1161,5 +1934,194 @@ mod backup_tests {
         std::fs::write(&tmp, b"MZnot-signed").unwrap();
         assert!(verify_authenticode_signature(&tmp).is_err());
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn selects_best_installer_and_detects_bios_packages() {
+        let root = Path::new(r"C:\Temp\pkg");
+        let files = vec![
+            root.join("unins000.exe"),
+            root.join("vcredist_x64.exe"),
+            root.join("sub").join("helper.exe"),
+            root.join("driver").join("drv.inf"),
+            root.join("Setup.exe"),
+        ];
+        let (exe, infs) = select_best_installer_from_paths(root, &files);
+        assert_eq!(exe, Some(root.join("Setup.exe")));
+        assert_eq!(infs, 1);
+
+        let inf_only = vec![root.join("a.inf"), root.join("sub").join("b.inf")];
+        let (exe2, infs2) = select_best_installer_from_paths(root, &inf_only);
+        assert_eq!(exe2, None);
+        assert_eq!(infs2, 2);
+
+        assert!(is_bios_package("MagicBook Pro 16 BIOS 1.12", "Drivers"));
+        assert!(is_bios_package("System Update", "BIOS Firmware"));
+        assert!(!is_bios_package("FingerPrint_20250522_Firmware", "Firmware"));
+        assert!(!is_bios_package("Intel Wireless Bluetooth", "Bluetooth"));
+    }
+
+    fn zip_crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn build_test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for &(name, data) in entries {
+            let name_b = name.as_bytes();
+            let crc = zip_crc32(data);
+            let sz = data.len() as u32;
+            let nl = name_b.len() as u16;
+            let lfh_offset = out.len() as u32;
+
+            out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // stored
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&sz.to_le_bytes());
+            out.extend_from_slice(&sz.to_le_bytes());
+            out.extend_from_slice(&nl.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_b);
+            out.extend_from_slice(data);
+
+            cd.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&sz.to_le_bytes());
+            cd.extend_from_slice(&sz.to_le_bytes());
+            cd.extend_from_slice(&nl.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&lfh_offset.to_le_bytes());
+            cd.extend_from_slice(name_b);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = cd.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn extracts_nested_zip_packages_and_finds_installer() {
+        let base = std::env::temp_dir().join(format!("hsuper_nested_zip_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let inner_bytes = build_test_zip(&[("FingerPrint_20250523.exe", b"MZdummy")]);
+        let outer_bytes = build_test_zip(&[
+            ("ReleaseDoc/FingerPrint_Changelog.docx", b"doc"),
+            (
+                "Software/HONOR MagicBook Pro 16 2025_FingerPrint_20250522.zip",
+                &inner_bytes,
+            ),
+        ]);
+        let outer_zip = base.join("FingerPrint_20250522_Firmware.zip");
+        let extract_dir = base.join("FingerPrint_20250522_Firmware_extracted");
+        std::fs::write(&outer_zip, &outer_bytes).unwrap();
+
+        let files = extract_zip_archive(&outer_zip, &extract_dir).unwrap();
+        let (exe, infs) = select_best_installer_from_paths(&extract_dir, &files);
+        assert_eq!(infs, 0);
+        assert_eq!(
+            exe.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+            Some("FingerPrint_20250523.exe")
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn matches_fingerprint_yyyymmdd_date_against_newer_biometric_driver_date() {
+        let newer_bio = vec![InstalledDriverEntry {
+            version: vec![1, 10, 52, 0],
+            date_yyyymmdd: parse_windows_driver_date("1-13-2026"),
+            class_guid: "{53d29ef7-377c-4d14-864b-eb3a85769359}".into(),
+            desc_lower: "egistec touch fingerprint sensor".into(),
+        }];
+        assert!(is_date_firmware_covered(
+            "Отпечаток пальца",
+            "FingerPrint 20250522_Firmware",
+            "20250522",
+            &newer_bio
+        ));
+
+        let older_bio = vec![InstalledDriverEntry {
+            version: vec![1, 9, 0, 0],
+            date_yyyymmdd: parse_windows_driver_date("4-1-2025"),
+            class_guid: "{53d29ef7-377c-4d14-864b-eb3a85769359}".into(),
+            desc_lower: "egistec touch fingerprint sensor".into(),
+        }];
+        assert!(!is_date_firmware_covered(
+            "Fingerprint",
+            "FingerPrint 20250522_Firmware",
+            "20250522",
+            &older_bio
+        ));
+
+        // Unrelated newer class (e.g. Display/Chipset) must never suppress biometric firmware.
+        let newer_gpu_only = vec![InstalledDriverEntry {
+            version: vec![32, 0, 15, 9174],
+            date_yyyymmdd: parse_windows_driver_date("4-27-2026"),
+            class_guid: "{4d36e968-e325-11ce-bfc1-08002be10318}".into(),
+            desc_lower: "nvidia geforce rtx 5070 laptop gpu".into(),
+        }];
+        assert!(!is_date_firmware_covered(
+            "Отпечаток пальца",
+            "FingerPrint 20250522_Firmware",
+            "20250522",
+            &newer_gpu_only
+        ));
+    }
+
+    #[test]
+    fn tracks_confirmed_firmware_packages_without_hiding_newer_versions() {
+        let store = upsert_installed_package_store(
+            None,
+            "Отпечаток пальца",
+            "FingerPrint 20250522_Firmware",
+            "20250522",
+        );
+        assert!(is_locally_recorded_package_installed(
+            "Отпечаток пальца",
+            "FingerPrint 20250522_Firmware",
+            "20250522",
+            Some(&store),
+        ));
+        assert!(!is_locally_recorded_package_installed(
+            "Отпечаток пальца",
+            "FingerPrint 20260601_Firmware",
+            "20260601",
+            Some(&store),
+        ));
     }
 }

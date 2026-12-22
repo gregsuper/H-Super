@@ -83,6 +83,7 @@ pub fn apply_fix(fix_id: &str) -> Result<(), String> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_findings(
     plugged_in: bool,
     dgpu_state: win32::DgpuPowerState,

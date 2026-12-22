@@ -109,10 +109,10 @@ mod tests {
                 let trimmed = line.trim();
                 if let Some(rest) = trimmed.strip_prefix('"') {
                     // Extract JSON key before `":`
-                    let mut chars = rest.char_indices().peekable();
+                    let chars = rest.char_indices();
                     let mut escaped = false;
                     let mut end = None;
-                    while let Some((idx, ch)) = chars.next() {
+                    for (idx, ch) in chars {
                         if escaped {
                             escaped = false;
                         } else if ch == '\\' {

@@ -117,6 +117,12 @@ pub fn run_local(name: &str, value: &str) -> Result<(), String> {
         "lid-power-on" => devices::set_lid_power_on(parse_bool(value)?),
         "power-unlock" => devices::set_power_unlock(parse_bool(value)?),
         "reboot-uefi" => win32::reboot_to_uefi(),
+        "enable-dps" => win32::enable_dps_service(),
+        "oem-services" => {
+            crate::maintenance::installer::set_oem_services_enabled(parse_bool(value)?);
+            Ok(())
+        }
+        "qianxin-services" => crate::maintenance::installer::set_security_services_enabled(parse_bool(value)?),
         "cpu-turbo" => crate::features::power_tuning::set_turbo_mode(value),
         "sleep-hibernate" => {
             let secs: u32 = value.parse().map_err(|_| format!("Invalid seconds: {value}"))?;
@@ -178,6 +184,9 @@ pub fn run_local(name: &str, value: &str) -> Result<(), String> {
         "touchpad-enabled" => devices::set_touchpad_enabled(parse_bool(value)?),
         "wifi-enabled" => devices::set_wifi_enabled(parse_bool(value)?),
         "backup-drivers" => drivers::run_backup_local(value),
+        "install-drivers-dir" => {
+            drivers::restore_drivers_from_dir(std::path::Path::new(value)).map(|_| ())
+        }
         _ => Err(format!("Unknown privileged action: {name}")),
     }
 }
@@ -187,5 +196,41 @@ fn parse_bool(s: &str) -> Result<bool, String> {
         "true" | "1" | "on" => Ok(true),
         "false" | "0" | "off" => Ok(false),
         _ => Err(format!("Invalid boolean value: {s}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_boolean_cli_values_strictly() {
+        for truthy in ["true", "TRUE", "1", " on "] {
+            assert!(parse_bool(truthy).unwrap());
+        }
+        for falsy in ["false", "False", "0", "OFF"] {
+            assert!(!parse_bool(falsy).unwrap());
+        }
+        for invalid in ["", "yes", "no", "2"] {
+            assert!(parse_bool(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_argument_formats_and_unknown_actions_safely() {
+        assert!(run_local("unknown-action", "1").is_err());
+        assert!(run_local("sleep-hibernate", "abc").is_err());
+        assert!(run_local("battery-saver", "-5").is_err());
+        assert!(run_local("keyboard-light-timeout", "999999").is_err());
+        assert!(run_local("fan-point", "missing-colon").is_err());
+        assert!(run_local("fan-point", "abc:50").is_err());
+        assert!(run_local("fan-point", "0:999").is_err());
+        assert!(run_local("gpu-oc", "100").is_err());
+        assert!(run_local("gpu-oc", "abc,200").is_err());
+        assert!(run_local("gpu-power", "50,80").is_err());
+        assert!(run_local("gpu-power", "50,xyz,45").is_err());
+        assert!(run_local("nv-fps-limit", "nan").is_err());
+        assert!(run_local("camera-off", "maybe").is_err());
+        assert!(run_action("unknown-action", "1", false).is_err());
     }
 }

@@ -42,6 +42,8 @@ pub struct HotkeysState {
     pub f12_action: String,
     pub f12_command: Option<String>,
     pub f11_f12_supported: bool,
+    pub win_lock: crate::features::win_key_lock::WinKeyLockState,
+    pub custom_binds: crate::features::custom_binds::CustomBindsState,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +55,7 @@ pub struct TouchpadState {
     pub brightness_edge: bool,
     pub volume_edge: bool,
     pub knuckle_screenshot: bool,
+    pub window_corners: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,6 +63,9 @@ pub struct TouchpadState {
 pub struct SoundState {
     pub spatial_supported: bool,
     pub spatial_audio: Option<bool>,
+    pub mic_scene_supported: bool,
+    pub mic_scene: Option<String>,
+    pub outputs: Vec<crate::features::audio::AudioEndpoint>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,6 +108,12 @@ pub struct AppSnapshot {
     pub hotkeys: HotkeysState,
     pub touchpad: TouchpadState,
     pub display: display::DisplayState,
+    pub external_monitors: Vec<crate::features::external_display::ExternalMonitor>,
+    pub sync_external_brightness: bool,
+    pub dps_disabled: bool,
+    pub oem_services_active: bool,
+    pub qax_services_installed: bool,
+    pub qax_services_running: bool,
     pub sound: SoundState,
     pub camera_off: bool,
     pub mic_muted: Option<bool>,
@@ -126,7 +138,26 @@ pub struct AppSnapshot {
     pub gpu_mux: devices::GpuMuxStatus,
     pub cooling: crate::features::cooling::CoolingState,
     pub gpu_oc: crate::features::gpu_oc::GpuOcState,
+    pub metrics: crate::features::metrics::MetricsState,
     pub app: AppPreferences,
+}
+
+pub fn normalize_tray_menu_style(raw: Option<&str>) -> String {
+    raw.filter(|v| matches!(*v, "large" | "standard"))
+        .unwrap_or("large")
+        .to_string()
+}
+
+pub fn normalize_appearance(theme: Option<&str>, backdrop: Option<&str>) -> (String, String) {
+    let t = theme
+        .filter(|t| matches!(*t, "system" | "light" | "dark"))
+        .unwrap_or("system")
+        .to_string();
+    let b = backdrop
+        .filter(|b| matches!(*b, "acrylic" | "mica" | "none"))
+        .unwrap_or("acrylic")
+        .to_string();
+    (t, b)
 }
 
 pub fn resolved_dark(theme_pref: &str) -> bool {
@@ -138,20 +169,16 @@ pub fn resolved_dark(theme_pref: &str) -> bool {
 }
 
 pub fn read_appearance() -> (String, String, bool) {
-    let theme = registry::read_hkcu_string(H_SUPER_KEY, "App.Theme")
-        .filter(|t| matches!(t.as_str(), "system" | "light" | "dark"))
-        .unwrap_or_else(|| "system".to_string());
-    let backdrop = registry::read_hkcu_string(H_SUPER_KEY, "App.Backdrop")
-        .filter(|b| matches!(b.as_str(), "acrylic" | "mica" | "none"))
-        .unwrap_or_else(|| "acrylic".to_string());
+    let theme_reg = registry::read_hkcu_string(H_SUPER_KEY, "App.Theme");
+    let backdrop_reg = registry::read_hkcu_string(H_SUPER_KEY, "App.Backdrop");
+    let (theme, backdrop) = normalize_appearance(theme_reg.as_deref(), backdrop_reg.as_deref());
     let effective_dark = resolved_dark(&theme);
     (theme, backdrop, effective_dark)
 }
 
 pub fn read_tray_menu_style() -> String {
-    registry::read_hkcu_string(H_SUPER_KEY, "App.TrayMenuStyle")
-        .filter(|v| matches!(v.as_str(), "large" | "standard"))
-        .unwrap_or_else(|| "large".to_string())
+    let raw = registry::read_hkcu_string(H_SUPER_KEY, "App.TrayMenuStyle");
+    normalize_tray_menu_style(raw.as_deref())
 }
 
 pub fn write_tray_menu_style(style: &str) -> Result<String, String> {
@@ -175,6 +202,44 @@ pub fn write_appearance(theme: &str, backdrop: &str) -> Result<(String, String, 
     registry::write_hkcu_string(H_SUPER_KEY, "App.Theme", Some(t))?;
     registry::write_hkcu_string(H_SUPER_KEY, "App.Backdrop", Some(b))?;
     Ok((t.to_string(), b.to_string(), resolved_dark(t)))
+}
+
+fn external_monitor_cache() -> &'static std::sync::Mutex<(
+    Vec<crate::features::external_display::ExternalMonitor>,
+    Option<std::time::Instant>,
+)> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<
+        Mutex<(
+            Vec<crate::features::external_display::ExternalMonitor>,
+            Option<std::time::Instant>,
+        )>,
+    > = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new((Vec::new(), None)))
+}
+
+fn external_monitors_for(
+    include_sensors: bool,
+) -> Vec<crate::features::external_display::ExternalMonitor> {
+    let mut g = external_monitor_cache().lock().unwrap();
+    if include_sensors
+        || g.1
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30))
+    {
+        g.0 = crate::features::external_display::probe_all();
+        g.1 = Some(std::time::Instant::now());
+    }
+    g.0.clone()
+}
+
+pub fn set_cached_external_brightness(device_name: &str, physical_index: usize, percent: u32) {
+    if let Ok(mut g) = external_monitor_cache().lock() {
+        for m in &mut g.0 {
+            if m.device_name == device_name && m.physical_index == physical_index {
+                m.percent = percent;
+            }
+        }
+    }
 }
 
 fn cached_battery_health() -> Option<win32::BatteryHealth> {
@@ -227,6 +292,7 @@ fn sensors_for(include_sensors: bool) -> sensors::SensorSnapshot {
 
 pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
     let sensor_data = sensors_for(include_sensors);
+    let bat_w = battery_watts_for(include_sensors);
 
     let (theme, backdrop, effective_dark) = read_appearance();
     let language = registry::read_hkcu_string(H_SUPER_KEY, "App.Language")
@@ -239,7 +305,7 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
     AppSnapshot {
         specs: specs::read_specs(),
         power: win32::get_power_state(),
-        battery_watts: battery_watts_for(include_sensors),
+        battery_watts: bat_w,
         battery_health: cached_battery_health(),
         sensors: sensor_data,
         charge: ChargeState {
@@ -282,6 +348,8 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
                 .unwrap_or_else(|| "Snipping".to_string()),
             f12_command: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F12Command"),
             f11_f12_supported: crate::features::hotkeys::f11_f12_supported(),
+            win_lock: crate::features::win_key_lock::read_state(),
+            custom_binds: crate::features::custom_binds::read_state(),
         },
         touchpad: TouchpadState {
             present: touchpad::is_present(),
@@ -302,11 +370,22 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
                 "Touchpad.KnuckleScreenshot",
             )
             .unwrap_or(false),
+            window_corners: registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.WindowCorners")
+                .unwrap_or(false),
         },
         display: display::read_state(),
+        external_monitors: external_monitors_for(include_sensors),
+        sync_external_brightness: crate::features::external_display::is_sync_enabled(),
+        dps_disabled: win32::is_service_disabled("DPS"),
+        oem_services_active: crate::maintenance::installer::is_oem_services_active(),
+        qax_services_installed: crate::maintenance::installer::is_security_services_installed(),
+        qax_services_running: crate::maintenance::installer::is_security_services_running(),
         sound: SoundState {
             spatial_supported: devices::is_spatial_audio_supported(),
             spatial_audio: devices::is_spatial_audio(),
+            mic_scene_supported: crate::features::audio::is_mic_scene_supported(),
+            mic_scene: crate::features::audio::read_mic_scene(),
+            outputs: crate::features::audio::list_output_endpoints(),
         },
         camera_off: devices::is_camera_off(),
         mic_muted: devices::is_mic_muted(),
@@ -337,6 +416,7 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
         gpu_mux: devices::read_gpu_mux_status(),
         cooling: crate::features::cooling::read_state(),
         gpu_oc: crate::features::gpu_oc::read_state(),
+        metrics: crate::features::metrics::read_state(),
         app: AppPreferences {
             elevated: win32::is_elevated(),
             autostart: autostart::is_enabled(),
@@ -366,5 +446,233 @@ mod tests {
         assert!(write_tray_menu_style("").is_err());
         assert!(write_appearance("sepia", "mica").is_err());
         assert!(write_appearance("dark", "glass").is_err());
+    }
+
+    #[test]
+    fn normalizes_appearance_defaults_and_resolves_explicit_dark_light() {
+        assert_eq!(normalize_tray_menu_style(None), "large");
+        assert_eq!(normalize_tray_menu_style(Some("invalid")), "large");
+        assert_eq!(normalize_tray_menu_style(Some("standard")), "standard");
+
+        assert_eq!(
+            normalize_appearance(None, Some("unknown")),
+            ("system".to_string(), "acrylic".to_string())
+        );
+        assert_eq!(
+            normalize_appearance(Some("dark"), Some("mica")),
+            ("dark".to_string(), "mica".to_string())
+        );
+        assert!(resolved_dark("dark"));
+        assert!(!resolved_dark("light"));
+    }
+
+    #[test]
+    fn serializes_state_structs_as_camel_case_json() {
+        let snap = AppSnapshot {
+            specs: specs::MachineSpecs {
+                laptop_name: "MagicBook Pro 16".into(),
+                laptop_details: "DRA-XX".into(),
+                cpu_name: "Ultra 7 155H".into(),
+                gpu_name: "RTX 4060".into(),
+                ram_gb: Some(16),
+                vram_gb: Some(8),
+                storage_text: Some("1 TB".into()),
+                has_discrete_gpu: true,
+            },
+            power: win32::PowerState {
+                plugged_in: true,
+                charging: false,
+                percent: Some(80),
+                seconds_left: None,
+            },
+            battery_watts: Some(0.0),
+            battery_health: None,
+            sensors: sensors::SensorSnapshot::default(),
+            charge: ChargeState {
+                current: Some("Office".into()),
+                chosen: Some("Office".into()),
+                once: false,
+                turbo_supported: true,
+                turbo_enabled: false,
+            },
+            keyboard: KeyboardState {
+                supported: true,
+                current: Some("Dim".into()),
+                chosen: Some("Dim".into()),
+                auto_supported: true,
+                idle_seconds: 30,
+                schedule_enabled: false,
+                schedule_start_hour: 19,
+                schedule_end_hour: 7,
+                schedule_level: "Dim".into(),
+                off_on_lock: true,
+                off_on_low_battery: false,
+            },
+            hotkeys: HotkeysState {
+                fn_mode: Some("Function".into()),
+                f10_action: "HSuper".into(),
+                f10_command: None,
+                f11_action: "ClipboardSidebar".into(),
+                f11_command: None,
+                f12_action: "Snipping".into(),
+                f12_command: None,
+                f11_f12_supported: true,
+                win_lock: crate::features::win_key_lock::WinKeyLockState {
+                    mode: "normal".into(),
+                    ctrl_win_shortcut: true,
+                },
+                custom_binds: crate::features::custom_binds::CustomBindsState {
+                    enabled: false,
+                    binds: vec![],
+                    capturing: false,
+                    capture_target: None,
+                    capture_preview: None,
+                },
+            },
+            touchpad: TouchpadState {
+                present: true,
+                vibration: Some("Medium".into()),
+                press_sensitivity: Some("Medium".into()),
+                brightness_edge: true,
+                volume_edge: true,
+                knuckle_screenshot: false,
+                window_corners: false,
+            },
+            display: crate::features::display::DisplayState {
+                info: None,
+                auto_rate: true,
+                skip_auto_rate_fullscreen: true,
+                saved_rate: Some(120),
+                color_mode: "Standard".into(),
+                native_white: false,
+                color_supported: false,
+                external_monitor_connected: false,
+                external_only: false,
+                black_curtain_active: false,
+                drr_enabled: false,
+                shadow_boost: "off".into(),
+                eye_care: "off".into(),
+                custom_icc_name: None,
+            },
+            external_monitors: vec![],
+            sync_external_brightness: false,
+            dps_disabled: false,
+            oem_services_active: false,
+            qax_services_installed: false,
+            qax_services_running: false,
+            sound: SoundState {
+                spatial_supported: true,
+                spatial_audio: Some(false),
+                mic_scene_supported: false,
+                mic_scene: None,
+                outputs: vec![],
+            },
+            camera_off: false,
+            mic_muted: Some(false),
+            touchscreen_supported: false,
+            touchscreen_off: false,
+            touchpad_enabled: true,
+            touchpad_disable_with_mouse: false,
+            wifi_enabled: Some(true),
+            vbs_enabled: false,
+            osd_enabled: true,
+            bios_wmi_available: false,
+            lid_keep_ac: false,
+            lid_keep_dc: false,
+            lid_power_on_supported: false,
+            lid_power_on_enabled: false,
+            power_unlock_enabled: false,
+            performance: PerformanceState {
+                honor_supported: true,
+                hunter_supported: true,
+                honor_mode: "Smart".into(),
+                windows_mode: Some("Balanced".into()),
+            },
+            power_tuning: crate::features::power_tuning::PowerTuningState {
+                turbo_mode: "default".into(),
+                igpu_mode: "balanced".into(),
+                adaptive_brightness: false,
+                sleep_hibernate_dc_secs: 0,
+                battery_saver_threshold: 20,
+                auto_saver_enabled: false,
+                auto_saver_disable_turbo: true,
+                auto_saver_dim_delta: 20,
+            },
+            app_profiles: crate::features::app_profiles::AppProfilesState {
+                enabled: false,
+                active_exe: None,
+                rules: vec![],
+            },
+            pc_manager_compat: crate::features::pc_manager_compat::PcManagerCompatState {
+                mode: "auto".into(),
+                pc_manager_running: false,
+                currently_yielding: false,
+            },
+            keep_awake: keep_awake::KeepAwakeState {
+                active: false,
+                until_iso: None,
+                chosen_minutes: None,
+                keep_screen_on: false,
+                keep_apps_active: false,
+                remote_mode: false,
+            },
+            gpu_mux: devices::GpuMuxStatus {
+                supported: false,
+                bios_setup: None,
+                runtime_state: None,
+                chosen_mode: "hybrid".into(),
+                effective_mode: "Hybrid".into(),
+            },
+            cooling: crate::features::cooling::CoolingState {
+                supported: true,
+                custom_curve_supported: true,
+                fan_clean_supported: true,
+                fan_full: false,
+                fan_clean_active: false,
+                custom_curve_enabled: false,
+                curve_preset: "default".into(),
+                curve_cpu: [30; 10],
+                curve_gpu: [30; 10],
+            },
+            gpu_oc: crate::features::gpu_oc::GpuOcState {
+                nvapi_supported: false,
+                power_limits_supported: false,
+                core_offset_mhz: 0,
+                mem_offset_mhz: 0,
+                apply_on_boot: false,
+                max_tgp_w: 80,
+                max_temp_c: 87,
+                cpu_wattage_w: 45,
+                fps_limit: 0,
+                nv_power_mode: "optimal".into(),
+            },
+            metrics: crate::features::metrics::MetricsState {
+                recording: false,
+                interval_secs: 5,
+                csv_flush_secs: 0,
+                hwinfo_export: false,
+                storage_exists: false,
+                samples: vec![],
+            },
+            app: AppPreferences {
+                elevated: false,
+                autostart: false,
+                language: "Auto".into(),
+                theme: "system".into(),
+                effective_dark: true,
+                backdrop: "acrylic".into(),
+                tray_menu_style: "large".into(),
+                clipboard_enabled: false,
+                clipboard_max_items: 25,
+                installed: false,
+                is_installed_copy: false,
+                update_check: true,
+                version: "1.1.2".into(),
+            },
+        };
+        let v = serde_json::to_value(&snap).unwrap();
+        assert_eq!(v["specs"]["laptopName"], "MagicBook Pro 16");
+        assert_eq!(v["power"]["pluggedIn"], true);
+        assert_eq!(v["app"]["trayMenuStyle"], "large");
     }
 }

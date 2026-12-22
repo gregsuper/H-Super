@@ -513,9 +513,9 @@ fn setup_toggle_row(
                         .vertical_alignment(VerticalAlignment::Center)
                         .grid_column(0)
                         .children((
-                            TextBlock::new().text(title.to_string()).font_size(14.0),
+                            TextBlock::new().text(title).font_size(14.0),
                             TextBlock::new()
-                                .text(secondary.to_string())
+                                .text(secondary)
                                 .font_size(12.0)
                                 .foreground(secondary_brush)
                                 .text_wrapping(TextWrapping::Wrap),

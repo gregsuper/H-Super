@@ -2,7 +2,7 @@ use crate::features::charge_limit;
 use crate::maintenance::autostart;
 use crate::native::registry;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\HSuper";
@@ -198,34 +198,166 @@ pub fn install_local(
     Ok(())
 }
 
+pub fn start_mode_arg_for(start_dword: u32, delayed: bool) -> &'static str {
+    match (start_dword, delayed) {
+        (2, true) => "delayed-auto",
+        (2, false) => "auto",
+        (3, _) => "demand",
+        (4, _) => "disabled",
+        _ => "auto",
+    }
+}
+
+pub fn parse_saved_service_entry(entry: &str) -> Option<(&str, &'static str)> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((name, meta)) = trimmed.split_once('=') {
+        let mut parts = meta.split(':');
+        let start_val = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(2);
+        let delayed = parts.next().is_some_and(|s| s == "1");
+        Some((name.trim(), start_mode_arg_for(start_val, delayed)))
+    } else {
+        Some((trimmed, "auto"))
+    }
+}
+
+pub fn is_security_services_installed() -> bool {
+    ["QAXDefender.SDK", "QaxEngManager"]
+        .iter()
+        .any(|name| registry::read_hklm_dword(&format!(r"SYSTEM\CurrentControlSet\Services\{name}"), "Start").is_some())
+}
+
+pub fn is_security_services_running() -> bool {
+    let procs = crate::native::win32::list_running_process_names();
+    procs.iter().any(|p| {
+        matches!(
+            p.as_str(),
+            "qaxdefender.exe" | "qaxdefenderhelper.exe" | "qaxengmanager.exe" | "baehelper.exe"
+        )
+    })
+}
+
+pub fn set_security_services_enabled(enabled: bool) -> Result<(), String> {
+    let names = ["QAXDefender.SDK", "QaxEngManager"];
+    if enabled {
+        let saved = registry::read_hkcu_string(registry::H_SUPER_KEY, "Setup.DisabledQaxServices")
+            .unwrap_or_else(|| "QAXDefender.SDK=2:0;QaxEngManager=2:0".to_string());
+        for entry in saved.split(';') {
+            if let Some((svc, mode)) = parse_saved_service_entry(entry) {
+                let _ = std::process::Command::new("sc.exe")
+                    .args(["config", svc, "start=", mode])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                if mode != "disabled" {
+                    let _ = std::process::Command::new("sc.exe")
+                        .args(["start", svc])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output();
+                }
+            }
+        }
+        let _ = registry::write_hkcu_string(registry::H_SUPER_KEY, "Setup.DisabledQaxServices", None);
+        install_log("Re-enabled QiAnXin security services");
+        return Ok(());
+    }
+
+    let mut saved_entries = Vec::new();
+    for svc in names {
+        let key = format!(r"SYSTEM\CurrentControlSet\Services\{svc}");
+        if let Some(start_val) = registry::read_hklm_dword(&key, "Start") {
+            let delayed = registry::read_hklm_dword(&key, "DelayedAutostart").unwrap_or(0) != 0;
+            saved_entries.push(format!("{svc}={start_val}:{}", if delayed { 1 } else { 0 }));
+            let _ = std::process::Command::new("sc.exe")
+                .args(["config", svc, "start=", "disabled"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            let _ = std::process::Command::new("sc.exe")
+                .args(["stop", svc])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+    }
+    if !saved_entries.is_empty() {
+        let _ = registry::write_hkcu_string(
+            registry::H_SUPER_KEY,
+            "Setup.DisabledQaxServices",
+            Some(&saved_entries.join(";")),
+        );
+    }
+    let ps = r#"
+        Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.ProcessName -match '(?i)^(qaxdefender|QAXDefenderHelper|QaxEngManager|BaeHelper|QesSelfProtectRules|trantorAgent|logagent)$'
+        } | ForEach-Object {
+            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue;
+        };
+    "#;
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    install_log("Stopped and disabled QiAnXin security services");
+    Ok(())
+}
+
+pub fn is_oem_services_active() -> bool {
+    [
+        "MBAMainService",
+        "GuardService",
+        "OSDServer",
+        "OSDService",
+        "Huawei OSDMainService",
+        "HwOsdService",
+        "MateBookService",
+        "HnServiceMonitor",
+        "HonorPCManagerService",
+        "HuaweiPCManagerService",
+    ]
+    .iter()
+    .any(|svc| {
+        registry::read_hklm_dword(&format!(r"SYSTEM\CurrentControlSet\Services\{svc}"), "Start")
+            .is_some_and(|start| start != 4)
+    })
+        || crate::features::pc_manager_compat::is_pc_manager_running()
+}
+
+pub fn set_oem_services_enabled(enabled: bool) {
+    set_osd_server_enabled(enabled);
+}
+
 fn set_osd_server_enabled(enabled: bool) {
     if enabled {
-        // Restore previously disabled OEM services (from Setup.DisabledOemServices or defaults)
+        // Restore previously disabled OEM services preserving their captured StartType (auto/demand/delayed-auto)
         let saved = registry::read_hkcu_string(registry::H_SUPER_KEY, "Setup.DisabledOemServices")
-            .unwrap_or_else(|| "OSDServer;Huawei OSDMainService;OSDService".to_string());
-        for svc in saved.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-            let _ = std::process::Command::new("sc.exe")
-                .args(["config", svc, "start=", "auto"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            let _ = std::process::Command::new("sc.exe")
-                .args(["start", svc])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
+            .unwrap_or_else(|| "OSDServer=2:0;Huawei OSDMainService=2:0;OSDService=2:0".to_string());
+        for entry in saved.split(';') {
+            if let Some((svc, mode)) = parse_saved_service_entry(entry) {
+                let _ = std::process::Command::new("sc.exe")
+                    .args(["config", svc, "start=", mode])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                if mode != "disabled" {
+                    let _ = std::process::Command::new("sc.exe")
+                        .args(["start", svc])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output();
+                }
+            }
         }
         let _ = registry::write_hkcu_string(registry::H_SUPER_KEY, "Setup.DisabledOemServices", None);
         return;
     }
 
     // 1) Disable ALL HONOR / HUAWEI PC Manager and OSD Scheduled Tasks first
-    // 2) Set start=disabled AND clear recovery auto-restart on ALL matching services BEFORE stopping any
-    // 3) Stop all of them
-    // 4) Kill all running processes from Huawei/HONOR PCManager/OSD folders (never touching HSuper or Windows `hns`)
+    // 2) Capture each service's original Start & DelayedAutostart, set start=disabled AND clear recovery
+    // 3) Stop MBAMainService & GuardService FIRST (so MBAProcessWatcher won't respawn killed children), then stop the rest
+    // 4) Kill all running processes from Huawei/HONOR PCManager/OSD folders (never touching HSuper, Windows `hns`, HiSuite, or QiAnXin protection)
     let ps = r#"
         $oemRegex = '(?i)\\(Huawei|HONOR)\\(PCManager|OSD|HonorPCManager|HuaweiPCManager|Common|BasicService)|OSD_Daemon|OSDServer|HwOsd|MBAMainService|MateBookService|HnServiceMonitor|PCManager|Huawei.*Service|Honor.*Service';
         $known = @(
-            'OSDServer','OSDService','Huawei OSDMainService','HwOsdService',
-            'MBAMainService','MateBookService','HnBasicService','HnServiceMonitor',
+            'MBAMainService','GuardService','OSDServer','OSDService','Huawei OSDMainService','HwOsdService',
+            'MateBookService','HnBasicService','HnServiceMonitor','HnUpdateService','HunterCampService',
             'HonorPCManagerService','HuaweiPCManagerService','PcManagerService',
             'HwDeviceService','HonorDeviceService','PCManagerUpdateService','BasicService'
         );
@@ -244,21 +376,27 @@ fn set_osd_server_enabled(enabled: bool) {
             };
 
         $svcs = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object {
-            $_.Name -ne 'HSuper' -and $_.Name -ne 'hns' -and $_.Name -notmatch '(?i)HiSuite' -and (
+            $_.Name -ne 'HSuper' -and $_.Name -ne 'hns' -and $_.Name -notmatch '(?i)HiSuite|QAXDefender|QaxEngManager' -and (
                 ($known -contains $_.Name) -or
                 ($_.Name -match '(?i)^(Huawei|Honor|HwOsd|MBAMain|MateBook|PCManager|OSDServer|OSDService|HnBasic|HnService)') -or
                 ($_.DisplayName -match '(?i)^(Huawei|Honor|MateBook|MagicBook|PC Manager|OSD )') -or
                 ($_.PathName -match $oemRegex)
             )
         };
+        $priorityOrder = @('MBAMainService', 'GuardService');
+        $ordered = @($svcs | Where-Object { $priorityOrder -contains $_.Name }) + @($svcs | Where-Object { $priorityOrder -notcontains $_.Name });
         $disabled = @();
-        foreach ($s in $svcs) {
+        foreach ($s in $ordered) {
             $name = $s.Name;
+            $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$name";
+            $props = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue;
+            $startVal = if ($null -ne $props.Start) { [int]$props.Start } else { 2 };
+            $delayedVal = if ($null -ne $props.DelayedAutostart -and [int]$props.DelayedAutostart -ne 0) { 1 } else { 0 };
             sc.exe config "$name" start= disabled | Out-Null;
             sc.exe failure "$name" reset= 0 actions= "" | Out-Null;
-            $disabled += $name;
+            $disabled += "$name=$startVal`:$delayedVal";
         }
-        foreach ($s in $svcs) {
+        foreach ($s in $ordered) {
             $name = $s.Name;
             sc.exe stop "$name" | Out-Null;
         }
@@ -280,8 +418,9 @@ fn set_osd_server_enabled(enabled: bool) {
 
         $killed = @();
         Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            $_.ProcessName -ne 'HSuper' -and $_.ProcessName -ne 'h-super' -and (
-                $_.ProcessName -match '(?i)^(OSD_Daemon|OSDServer|MBAMainService|MateBookService|HnServiceMonitor|PCManager|HwOsd|HuaweiPCManager|HonorPCManager)' -or
+            $_.ProcessName -ne 'HSuper' -and $_.ProcessName -ne 'h-super' -and
+            $_.ProcessName -notmatch '(?i)^(qaxdefender|QAXDefenderHelper|QaxEngManager|BaeHelper|QesSelfProtectRules|trantorAgent|logagent)' -and (
+                $_.ProcessName -match '(?i)^(OSD_Daemon|OSDServer|MBAMainService|MBAProcessWatcher|MBAMessageCenter|MBAOSD|MateBookService|HnServiceMonitor|PCManager|HwOsd|HuaweiPCManager|HonorPCManager)' -or
                 ($_.Path -and $_.Path -match '(?i)\\(Huawei|HONOR)\\(PCManager|OSD|HonorPCManager|HuaweiPCManager)')
             )
         } | ForEach-Object {
@@ -393,6 +532,7 @@ pub fn uninstall_local(keep_settings: bool, reset_charge_limit: bool) -> Result<
 
     let temp_drivers = std::env::temp_dir().join("HSuperDrivers");
     let _ = std::fs::remove_dir_all(&temp_drivers);
+    crate::features::metrics::clear_hwinfo_sensors();
 
     let local_dir = std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -422,7 +562,8 @@ pub fn uninstall_local(keep_settings: bool, reset_charge_limit: bool) -> Result<
          Start-Sleep -Milliseconds 300;\
          Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue;\
          Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue;\
-         Remove-Item -LiteralPath $local -Recurse -Force -ErrorAction SilentlyContinue;"
+         Remove-Item -LiteralPath $local -Recurse -Force -ErrorAction SilentlyContinue;\
+         Remove-Item -Path 'HKCU:\\Software\\HWiNFO64\\Sensors\\Custom\\H-Super' -Recurse -Force -ErrorAction SilentlyContinue;"
     );
     if !keep_settings {
         script.push_str(
@@ -439,7 +580,7 @@ pub fn uninstall_local(keep_settings: bool, reset_charge_limit: bool) -> Result<
     Ok(())
 }
 
-fn register_uninstall_entry(exe: &PathBuf) -> Result<(), String> {
+fn register_uninstall_entry(exe: &Path) -> Result<(), String> {
     let exe_str = exe.to_string_lossy().to_string();
     let dir_str = install_dir().to_string_lossy().to_string();
     let version = env!("CARGO_PKG_VERSION");
@@ -487,7 +628,7 @@ fn shortcut_path() -> PathBuf {
         .join("H-Super.lnk")
 }
 
-fn create_start_menu_shortcut(exe: &PathBuf) {
+fn create_start_menu_shortcut(exe: &Path) {
     let lnk = shortcut_path().to_string_lossy().to_string();
     let target = exe.to_string_lossy().to_string();
     let ps = format!(
@@ -600,5 +741,15 @@ mod tests {
     fn install_paths_use_hsuper_naming() {
         assert!(installed_exe().ends_with(r"HSuper\HSuper.exe"));
         assert!(shortcut_path().ends_with("H-Super.lnk"));
+    }
+
+    #[test]
+    fn parses_saved_oem_service_start_states() {
+        assert_eq!(parse_saved_service_entry("MBAMainService=2:0"), Some(("MBAMainService", "auto")));
+        assert_eq!(parse_saved_service_entry("GuardService=2:1"), Some(("GuardService", "delayed-auto")));
+        assert_eq!(parse_saved_service_entry("HnUpdateService=3:0"), Some(("HnUpdateService", "demand")));
+        assert_eq!(parse_saved_service_entry("OldDisabled=4:0"), Some(("OldDisabled", "disabled")));
+        assert_eq!(parse_saved_service_entry("OSDServer"), Some(("OSDServer", "auto")));
+        assert_eq!(parse_saved_service_entry("   "), None);
     }
 }

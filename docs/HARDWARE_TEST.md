@@ -36,7 +36,8 @@ cargo build --release
 - `F7`: toggles microphone mute + LED + Direct2D OSD.
 - `F8`: toggles camera privacy + OSD (test during a live camera preview if available).
 - `F9`: toggles Wi-Fi + OSD and matches the System page toggle.
-- `F10` / `F11` / `F12`: trigger configured actions (or stay dimmed on legacy hardware-handled models).
+- `F10` / `F11` / `F12`: trigger configured actions (including expanded drawer options) or stay dimmed on legacy hardware-handled models.
+- **Win-key lock & Custom binds**: verify `Block standalone Win` vs `Block all Win`, `Ctrl+Win` shortcut toggle, custom 1–3 key chords, and Numpad media pack (hidden on laptops without Numpad).
 - Touchpad toggle: turns touchpad off and on (both BIOS `02 10` models and HID PnP fallback models like `HBB-WX9`).
 - On Goodix HID models: test vibration strength, left-edge brightness, right-edge volume, and knuckle double-tap screenshot.
 
@@ -52,24 +53,26 @@ cargo build --release
 - Put laptop to sleep and wake: verify charge limit, keyboard light, and Goodix touchpad settings survive resume.
 - Click **Battery report**: verify HTML report generates and opens in browser.
 
-## 7. Display, Graphics & Cooling
+## 7. Display, Sound, Graphics & Cooling
 
-- Switch refresh rates and test **Auto** (AC vs battery) and `Fn+R` (if supported).
-- On iGPU models with Intel `ControlLib.dll`: test Color Mode switching; in Discrete GPU mode verify Color Mode is cleanly dimmed.
-- On NVIDIA dGPU models: verify live NVML GPU watts & MHz, NVAPI FPS limit / power mode (no `-9` or `-160` errors), and GPU MUX status.
-- On supported cooling models: test Full-speed fan, custom curve presets, and Fan dust cleaning (or verify dimmed when unsupported).
+- Switch refresh rates, **Auto** (AC vs battery), **Skip in fullscreen**, **Eye Care presets**, external monitor **DDC/CI brightness**, and `Fn+R` (if supported).
+- On iGPU models with Intel `ControlLib.dll`: test Color Mode switching; test custom `.icc`/`.icm` profile or Shadow Boost.
+- On **Sound**: test switching/cycling audio outputs, Spatial/Stereo speakers, and Realtek mic scenes (when supported).
+- On NVIDIA dGPU models: verify passive `Sleeping` vs live NVML telemetry, NVAPI FPS limit / power mode, and GPU MUX status.
+- On supported cooling models: test Full-speed fan, custom curve presets, Fan noise diagnostics, and Fan dust cleaning.
 
-## 8. Windows, Menus, Settings & Efficiency
+## 8. Metrics, Windows, Settings & Efficiency
 
+- On **Metrics**: click **Start**, verify smooth chart updates (`1s–30s`), compact vs wide layout, `<1 ms` hover tooltips, `0` continuity across dGPU sleep without waking it, CSV log flush/clear, and HWiNFO64 registry toggle; verify `0%` background overhead when **Stopped**.
 - Switch Light / Dark theme, Mica / Acrylic / None backdrop, and `EN` / `RU` / `ZH` languages.
-- Test both WinUI and Classic Win32 tray menus.
+- Test both WinUI and Classic Win32 tray menus and the 3-way `ComboBox` placement (*Main / More / Hidden*).
 - Close main window to tray, wait 10 seconds, check Task Manager: process shows **Efficiency mode** (green leaf on Windows 11), `0%` CPU, and low working set.
 - Re-open main window: verify Efficiency mode turns off immediately and UI feels snappy.
-- Test **Settings -> Backup / Restore**, **Copy diagnostics**, and **Check again** (GitHub release check).
+- Test **Settings -> Backup / Restore**, **Copy diagnostics**, and **Check again** (GitHub release check + 1-click updater).
 
 ## 9. Drivers
 
-- Open **Drivers**: verify catalog loads, outdated vs up-to-date items display accurately, and driver backup completes without errors.
+- Open **Drivers**: verify catalog loads, download progress bar & percentage update cleanly, `.zip` (including nested archives) extracts automatically, confirmation card shows digital signature / BIOS warning or `.inf` count before install, and driver backup / `.inf` restore complete cleanly.
 
 ## 10. Uninstall
 

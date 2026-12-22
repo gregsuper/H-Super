@@ -3,9 +3,9 @@
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE,
-    REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+    KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
 
 const APP_KEY: &str = r"Software\HSuper";
@@ -108,6 +108,13 @@ pub fn read_hkcu_flag(subkey: &str, name: &str) -> Option<bool> {
 
 pub fn write_hkcu_flag(subkey: &str, name: &str, value: Option<bool>) -> Result<(), String> {
     set_dword(HKEY_CURRENT_USER, subkey, name, value.map(|b| if b { 1 } else { 0 }))
+}
+
+pub fn delete_hkcu_tree(subkey: &str) {
+    let wide = to_wide(subkey);
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()));
+    }
 }
 
 pub fn has_hklm_key(subkey: &str) -> bool {
@@ -214,7 +221,7 @@ pub fn get_string(root: HKEY, subkey: &str, name: &str) -> Option<String> {
         unsafe { let _ = RegCloseKey(hkey); }
         return None;
     }
-    let mut buf = vec![0u16; (size as usize + 1) / 2];
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
     let ok2 = unsafe {
         RegQueryValueExW(
             hkey,

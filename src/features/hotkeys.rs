@@ -366,26 +366,92 @@ fn resolve_action_target<'a>(action: &str, custom_command: Option<&'a str>) -> O
 }
 
 pub fn run_binding(action: &str, custom_command: Option<&str>) {
-    if action.eq_ignore_ascii_case("blackcurtain") {
-        display::show_black_curtain();
-        return;
-    }
-    if action.eq_ignore_ascii_case("externalonly") {
-        let next = !display::is_external_only_active();
-        let _ = display::set_external_only(next);
-        return;
-    }
-    if action.eq_ignore_ascii_case("clipboardsidebar") {
-        if let Some(cb) = CLIPBOARD_TOGGLE.get() {
-            cb();
+    match action.to_ascii_lowercase().as_str() {
+        "blackcurtain" => {
+            display::show_black_curtain();
+            return;
         }
-        return;
-    }
-    if action.eq_ignore_ascii_case("hsuper") || action.eq_ignore_ascii_case("honorsuper") {
-        if let Some(cb) = OPEN_MAIN.get() {
-            cb();
+        "externalonly" => {
+            let next = !display::is_external_only_active();
+            let _ = display::set_external_only(next);
+            return;
         }
-        return;
+        "screenoff" => {
+            win32::turn_monitor_off();
+            return;
+        }
+        "winlock" => {
+            crate::features::win_key_lock::toggle_mode();
+            return;
+        }
+        "switchaudiooutput" => {
+            let _ = crate::features::audio::cycle_output_device();
+            return;
+        }
+        "lockscreen" => {
+            win32::lock_workstation();
+            return;
+        }
+        "brightnessup" => {
+            crate::features::touchpad::step_brightness(true);
+            return;
+        }
+        "brightnessdown" => {
+            crate::features::touchpad::step_brightness(false);
+            return;
+        }
+        "volumeup" => {
+            win32::tap_key(0xAF);
+            return;
+        }
+        "volumedown" => {
+            win32::tap_key(0xAE);
+            return;
+        }
+        "volumemute" => {
+            win32::tap_key(0xAD);
+            return;
+        }
+        "playpause" => {
+            win32::tap_key(0xB3);
+            return;
+        }
+        "nexttrack" => {
+            win32::tap_key(0xB0);
+            return;
+        }
+        "previoustrack" => {
+            win32::tap_key(0xB1);
+            return;
+        }
+        "alwaysontop" => {
+            if let Some(pinned) = win32::toggle_foreground_topmost() {
+                osd_window::post_popup(
+                    PopupIcon::Done,
+                    if pinned {
+                        t("Window pinned on top")
+                    } else {
+                        t("Window unpinned")
+                    },
+                    None,
+                    None,
+                );
+            }
+            return;
+        }
+        "clipboardsidebar" => {
+            if let Some(cb) = CLIPBOARD_TOGGLE.get() {
+                cb();
+            }
+            return;
+        }
+        "hsuper" | "honorsuper" => {
+            if let Some(cb) = OPEN_MAIN.get() {
+                cb();
+            }
+            return;
+        }
+        _ => {}
     }
     if let Some(t) = resolve_action_target(action, custom_command) {
         let _ = win32::open_shell_target(t);

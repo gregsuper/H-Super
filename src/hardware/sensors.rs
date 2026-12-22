@@ -21,6 +21,7 @@ pub struct SensorSnapshot {
     pub gpu_temp_c: Option<u32>,
     pub gpu_power_w: Option<f32>,
     pub gpu_clock_mhz: Option<u32>,
+    pub gpu_util_pct: Option<u8>,
     pub dgpu_power_state: String,
     pub keyboard_light: Option<String>,
     pub charge_start: Option<u8>,
@@ -101,6 +102,7 @@ pub fn read_all() -> SensorSnapshot {
             gpu_temp_c,
             gpu_power_w: gpu_tel.power_w,
             gpu_clock_mhz: gpu_tel.clock_mhz,
+            gpu_util_pct: gpu_tel.util_pct,
             dgpu_power_state,
             ..Default::default()
         };
@@ -141,6 +143,7 @@ pub fn read_all() -> SensorSnapshot {
         gpu_temp_c,
         gpu_power_w: gpu_tel.power_w,
         gpu_clock_mhz: gpu_tel.clock_mhz,
+        gpu_util_pct: gpu_tel.util_pct,
         dgpu_power_state,
         keyboard_light: light,
         charge_start,

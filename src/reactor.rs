@@ -12,8 +12,8 @@ use crate::ui::osd_window;
 use crate::ui::setup_window::{SetupInput, SetupMode, SetupWindow};
 use crate::ui::tray_menu;
 use std::cell::RefCell;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -40,10 +40,15 @@ const WM_APP_REFRESH: u32 = WM_USER + 11;
 const WM_APP_TOGGLE_CLIPBOARD: u32 = WM_USER + 12;
 const WM_APP_SHOW_OSD: u32 = WM_USER + 13;
 const WM_APP_QUIT: u32 = WM_USER + 14;
+const WM_APP_SYNC_KB_HOOK: u32 = WM_USER + 15;
+const WM_APP_REPLAY_TAP: u32 = WM_USER + 16;
+const WM_APP_TOGGLE_WIN_LOCK: u32 = WM_USER + 17;
+const WM_APP_METRICS_TICK: u32 = WM_USER + 18;
 const TIMER_SCHEDULE: usize = 1;
 
 static MSG_HWND: AtomicIsize = AtomicIsize::new(0);
 static KB_HOOK: AtomicIsize = AtomicIsize::new(0);
+static NEED_CLIPBOARD_HOOK: AtomicBool = AtomicBool::new(false);
 static LAST_CTRL_ALT_V: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static LAST_PLUGGED: Mutex<Option<bool>> = Mutex::new(None);
 static LOW_BATT_NOTIFIED: Mutex<bool> = Mutex::new(false);
@@ -124,12 +129,14 @@ fn wait_for_taskbar_tray() {
             if probe_hwnd.0.is_null() {
                 break;
             }
-            let mut nid = NOTIFYICONDATAW::default();
-            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = probe_hwnd;
-            nid.uID = 0x7A91;
-            nid.uFlags = NIF_MESSAGE;
-            nid.uCallbackMessage = WM_USER + 99;
+            let nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: probe_hwnd,
+                uID: 0x7A91,
+                uFlags: NIF_MESSAGE,
+                uCallbackMessage: WM_USER + 99,
+                ..Default::default()
+            };
             if unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool() {
                 let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
                 if attempt > 0 {
@@ -671,18 +678,17 @@ fn extract_largest_png_from_ico(ico: &[u8]) -> Option<&[u8]> {
         let size = u32::from_le_bytes(ico[entry_off + 8..entry_off + 12].try_into().ok()?) as usize;
         let offset =
             u32::from_le_bytes(ico[entry_off + 12..entry_off + 16].try_into().ok()?) as usize;
-        if offset + size <= ico.len() && size >= 8 && &ico[offset..offset + 4] == b"\x89PNG" {
-            if best.is_none_or(|(bw, _)| w > bw) {
+        if offset + size <= ico.len() && size >= 8 && &ico[offset..offset + 4] == b"\x89PNG"
+            && best.is_none_or(|(bw, _)| w > bw) {
                 best = Some((w, &ico[offset..offset + size]));
             }
-        }
     }
     best.map(|(_, bytes)| bytes)
 }
 
-fn ensure_app_logo_file(fallback_ico: &PathBuf) -> PathBuf {
+fn ensure_app_logo_file(fallback_ico: &Path) -> PathBuf {
     let Some(png) = extract_largest_png_from_ico(ICON_BYTES) else {
-        return fallback_ico.clone();
+        return fallback_ico.to_path_buf();
     };
     let dir = std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -768,6 +774,7 @@ fn apply_startup_defaults() {
         });
     }
     touchpad::reapply();
+    display::reapply_gamma();
     touchpad::start_event_listeners();
 }
 
@@ -810,8 +817,9 @@ fn init_win32_event_bridge() {
         let registered = RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x56)
             .is_ok()
             || RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT, 0x56).is_ok();
-        // Always install lightweight LL hook if RegisterHotKey was blocked/taken by another app
-        if !registered {
+        NEED_CLIPBOARD_HOOK.store(!registered, Ordering::SeqCst);
+        // Install lightweight LL hook only when RegisterHotKey failed or custom keybinds are active
+        if !registered || crate::features::custom_binds::need_low_level_hook() {
             if let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hinst, 0) {
                 KB_HOOK.store(hook.0 as isize, Ordering::SeqCst);
             }
@@ -867,11 +875,50 @@ fn init_win32_event_bridge() {
     hotkeys::start_bios_key_listener(move || unsafe {
         let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_REFRESH, WPARAM(0), LPARAM(0));
     });
+    crate::features::custom_binds::register_hook_sync(move || unsafe {
+        let _ = PostMessageW(
+            HWND(hwnd_raw as *mut _),
+            WM_APP_SYNC_KB_HOOK,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    });
+    crate::features::custom_binds::register_ui_refresh(move || unsafe {
+        let _ = PostMessageW(
+            HWND(hwnd_raw as *mut _),
+            WM_APP_REFRESH,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    });
+    crate::features::metrics::register_ui_refresh(move || unsafe {
+        let _ = PostMessageW(
+            HWND(hwnd_raw as *mut _),
+            WM_APP_METRICS_TICK,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    });
+    let last_bright = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(
+        crate::native::wmi::read_display_brightness()
+            .map(i32::from)
+            .unwrap_or(-1),
+    ));
+    crate::native::wmi::watch_brightness_events(move |new_level| {
+        let prev = last_bright.swap(i32::from(new_level), std::sync::atomic::Ordering::Relaxed);
+        if prev >= 0 && crate::features::external_display::is_sync_enabled() {
+            let delta = i32::from(new_level) - prev;
+            if delta != 0 {
+                crate::features::external_display::step_all_if_synced(delta);
+            }
+        }
+    });
     crate::features::app_profiles::start_watcher();
 }
 
 fn fast_exit(_ctx: &ApplicationContext<HSuperApp>) {
     crate::maintenance::logger::info("Exiting H-Super");
+    crate::features::metrics::stop_recording();
     // Immediately unregister Win32 tray icon, hotkey, keyboard hook, clipboard listener & power notify
     let h = MSG_HWND.swap(0, Ordering::SeqCst);
     if h != 0 {
@@ -980,6 +1027,7 @@ fn on_system_resume() {
             let _ = crate::features::devices::sync_touchpad_with_mouse(false);
         }
         touchpad::reapply();
+        display::reapply_gamma();
         on_power_change();
         notify_refresh();
     });
@@ -996,7 +1044,7 @@ fn on_power_change() {
         drop(last);
         if registry::read_hkcu_flag(registry::H_SUPER_KEY, "Display.AutoRate").unwrap_or(false)
         {
-            let _ = display::set_auto_rate(true);
+            display::apply_auto_rate_now(true);
         }
         crate::features::gpu_mux::on_power_change(p.plugged_in);
         crate::features::power_tuning::handle_power_source_change(p.plugged_in);
@@ -1122,6 +1170,10 @@ unsafe extern "system" fn bridge_wnd_proc(
             send_app(AppMsg::Refresh);
             LRESULT(0)
         }
+        WM_APP_METRICS_TICK => {
+            crate::ui::main_window::notify_metrics_tick();
+            LRESULT(0)
+        }
         WM_APP_TOGGLE_CLIPBOARD => {
             if clipboard::is_enabled() {
                 clipboard_window::toggle();
@@ -1134,6 +1186,40 @@ unsafe extern "system" fn bridge_wnd_proc(
         }
         WM_APP_QUIT => {
             send_app(AppMsg::Exit);
+            LRESULT(0)
+        }
+        WM_APP_SYNC_KB_HOOK => {
+            let want = NEED_CLIPBOARD_HOOK.load(Ordering::SeqCst)
+                || crate::features::custom_binds::need_low_level_hook();
+            let cur = KB_HOOK.load(Ordering::SeqCst);
+            if want && cur == 0 {
+                if let Ok(hinst) = unsafe { GetModuleHandleW(None) } {
+                    if let Ok(hook) =
+                        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hinst, 0) }
+                    {
+                        KB_HOOK.store(hook.0 as isize, Ordering::SeqCst);
+                    }
+                }
+            } else if !want && cur != 0 {
+                let old = KB_HOOK.swap(0, Ordering::SeqCst);
+                if old != 0 {
+                    unsafe {
+                        let _ = UnhookWindowsHookEx(HHOOK(old as *mut _));
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_REPLAY_TAP => {
+            let vk = (wparam.0 & 0xFFFF) as u16;
+            let scan = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            let ext = lparam.0 != 0;
+            win32::replay_key_tap(vk, scan, ext);
+            LRESULT(0)
+        }
+        WM_APP_TOGGLE_WIN_LOCK => {
+            crate::features::win_key_lock::toggle_mode();
+            send_app(AppMsg::Refresh);
             LRESULT(0)
         }
         WM_CLIPBOARDUPDATE => {
@@ -1151,6 +1237,8 @@ unsafe extern "system" fn bridge_wnd_proc(
             const PBT_APMRESUMESUSPEND: usize = 0x0007;
             const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
             if wparam.0 == PBT_APMRESUMEAUTOMATIC || wparam.0 == PBT_APMRESUMESUSPEND {
+                crate::features::custom_binds::clear_runtime_state();
+                crate::features::win_key_lock::reset_filter();
                 on_system_resume();
             } else {
                 on_power_change();
@@ -1160,6 +1248,8 @@ unsafe extern "system" fn bridge_wnd_proc(
         0x02B1 => {
             // WM_WTSSESSION_CHANGE: 1=WTS_CONSOLE_CONNECT, 7=WTS_SESSION_LOCK, 8=WTS_SESSION_UNLOCK
             if wparam.0 == 7 {
+                crate::features::custom_binds::clear_runtime_state();
+                crate::features::win_key_lock::reset_filter();
                 crate::features::keyboard_light::on_session_lock_change(true);
             } else if wparam.0 == 8 {
                 crate::features::keyboard_light::on_session_lock_change(false);
@@ -1212,33 +1302,109 @@ unsafe extern "system" fn bridge_wnd_proc(
 }
 
 unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && (wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN) {
+    if code >= 0 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-        // Physical 'V' key (0x56) with Ctrl + Alt held
-        if kb.vkCode == 0x56 {
-            let ctrl = (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0;
-            let alt = (GetAsyncKeyState(0x12) as u16 & 0x8000) != 0;
-            if ctrl && alt {
-                let allow = {
-                    let mut guard = LAST_CTRL_ALT_V.lock().unwrap();
-                    let now = std::time::Instant::now();
-                    let ok = guard
-                        .map(|prev| now.duration_since(prev) >= std::time::Duration::from_millis(250))
-                        .unwrap_or(true);
-                    if ok {
-                        *guard = Some(now);
-                    }
-                    ok
-                };
-                if allow {
-                    let h = MSG_HWND.load(Ordering::SeqCst);
-                    if h != 0 {
-                        let _ = PostMessageW(
-                            HWND(h as *mut _),
-                            WM_APP_TOGGLE_CLIPBOARD,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
+        let msg_u32 = wparam.0 as u32;
+        if !crate::features::custom_binds::is_capturing() {
+            let down = |vk: i32| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+            let any_ctrl = down(0x11) || down(0xA2) || down(0xA3);
+            let other_ctrl =
+                (kb.vkCode == 0xA2 && down(0xA3)) || (kb.vkCode == 0xA3 && down(0xA2));
+            let shift_or_alt = down(0x10) || down(0x12);
+            let target_down = down(kb.vkCode as i32);
+            let d = crate::features::win_key_lock::process_ll_event(
+                msg_u32,
+                kb.vkCode,
+                kb.flags.0,
+                kb.dwExtraInfo,
+                any_ctrl,
+                other_ctrl,
+                shift_or_alt,
+                target_down,
+            );
+            if d.toggle_lock {
+                let h = MSG_HWND.load(Ordering::SeqCst);
+                if h != 0 {
+                    let _ = PostMessageW(
+                        HWND(h as *mut _),
+                        WM_APP_TOGGLE_WIN_LOCK,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            if d.emit_mask_before_pass {
+                win32::send_win_mask_key(crate::features::win_key_lock::OWN_EXTRA_INFO);
+            }
+            if d.suppress {
+                return LRESULT(1);
+            }
+        }
+        match crate::features::custom_binds::process_ll_key(
+            msg_u32,
+            kb.vkCode,
+            kb.scanCode,
+            kb.flags.0,
+        ) {
+            crate::features::custom_binds::HookOutcome::Swallow => {
+                return LRESULT(1);
+            }
+            crate::features::custom_binds::HookOutcome::Trigger {
+                action,
+                command,
+                swallow,
+            } => {
+                std::thread::spawn(move || {
+                    hotkeys::run_binding(&action, command.as_deref());
+                });
+                if swallow {
+                    return LRESULT(1);
+                }
+            }
+            crate::features::custom_binds::HookOutcome::ReplayTap { vk, scan, extended } => {
+                let h = MSG_HWND.load(Ordering::SeqCst);
+                if h != 0 {
+                    let _ = PostMessageW(
+                        HWND(h as *mut _),
+                        WM_APP_REPLAY_TAP,
+                        WPARAM((vk as usize) | ((scan as usize) << 16)),
+                        LPARAM(if extended { 1 } else { 0 }),
+                    );
+                }
+                return LRESULT(1);
+            }
+            crate::features::custom_binds::HookOutcome::PassThrough => {}
+        }
+
+        if msg_u32 == WM_KEYDOWN || msg_u32 == WM_SYSKEYDOWN {
+            // Physical 'V' key (0x56) with Ctrl + Alt held
+            if kb.vkCode == 0x56 {
+                let ctrl = (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0;
+                let alt = (GetAsyncKeyState(0x12) as u16 & 0x8000) != 0;
+                if ctrl && alt {
+                    let allow = {
+                        let mut guard = LAST_CTRL_ALT_V.lock().unwrap();
+                        let now = std::time::Instant::now();
+                        let ok = guard
+                            .map(|prev| {
+                                now.duration_since(prev) >= std::time::Duration::from_millis(250)
+                            })
+                            .unwrap_or(true);
+                        if ok {
+                            *guard = Some(now);
+                        }
+                        ok
+                    };
+                    if allow {
+                        let h = MSG_HWND.load(Ordering::SeqCst);
+                        if h != 0 {
+                            let _ = PostMessageW(
+                                HWND(h as *mut _),
+                                WM_APP_TOGGLE_CLIPBOARD,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
                     }
                 }
             }

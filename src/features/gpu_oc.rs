@@ -292,7 +292,10 @@ fn load_nvapi_query() -> Option<QueryInterfaceFn> {
     unsafe {
         let hmod = LoadLibraryW(windows::core::w!("nvapi64.dll")).ok()?;
         let proc = GetProcAddress(hmod, windows::core::s!("nvapi_QueryInterface"))?;
-        Some(std::mem::transmute::<_, QueryInterfaceFn>(proc))
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            QueryInterfaceFn,
+        >(proc))
     }
 }
 

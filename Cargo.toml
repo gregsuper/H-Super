@@ -1,6 +1,6 @@
 [package]
 name = "h-super"
-version = "1.1.2"
+version = "1.2.0"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/gregsuper/H-Super"
@@ -37,6 +37,7 @@ windows = { version = "0.58", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Kernel",
     "Win32_System_Memory",
     "Win32_System_TaskScheduler",
@@ -63,6 +64,8 @@ windows = { version = "0.58", features = [
     "Win32_Media_Audio_Endpoints",
     "Win32_Networking_WinHttp",
 ] }
+
+# dxva2.lib is included in the Windows SDK for DDC/CI external monitor brightness
 
 [profile.release]
 panic = "abort"

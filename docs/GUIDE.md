@@ -8,37 +8,44 @@
 
 - **Home**: Live overview of your laptop — battery percentage, charging/plugged-in state, wattage, ETA to the active charge limit, battery wear %, charger wattage, performance mode, CPU/GPU temperatures, fan RPM, and quick-setting tiles. If the OEM WMI BIOS driver (`HnOsd`/`HwOsd`) is missing, a clear warning banner is shown at the top.
 - **Battery & Power**:
-  - **Charge limit**: **Home** (40–70%), **Office** (70–90%), **Travel** (95–100%), or **Off** (0–100%). Charging begins below the lower threshold and stops at the upper threshold.
+  - **Charge limit**: **Home** (40–70%), **Office** (70–90%), **Travel** (95–100%), or **Off** (0–100%), plus **Charge Turbo** on supported models. Charging begins below the lower threshold and stops at the upper threshold.
   - **Charge to 100% once**: Temporarily lifts the limit for a trip and automatically restores your chosen preset once full or unplugged.
-  - **Performance mode**: **Balanced**, **Performance**, and **Hunter** (shown only on dGPU laptops that support Hunter mode). If Performance or Hunter cannot be activated (on battery, battery <20%, or charger <90 W), H-Super explains why.
-  - **Windows power mode & Lid action**: Quick access to Windows power overlay schemes and lid-close behavior on AC/battery.
-  - **Battery report**: Generates and opens Windows' native HTML battery report (`powercfg /batteryreport`).
+  - **Performance mode**: **Balanced**, **Performance**, and **Hunter** (shown only on dGPU laptops that support Hunter mode), **CPU Turbo Boost** (*Full / Gaming ≤ 3.6 GHz / Efficient / Off*), **iGPU power mode**, and **BIOS Power Unlock**.
+  - **Autonomy & App Auto-Profiles**: **Sleep protection (`S0 → S4`)**, **Battery Saver threshold**, **Extended Battery Auto-Saver**, **App Auto-Profiles (`.exe`)**, Windows power overlay schemes, lid-close behavior on AC/battery, and one-click HTML **Battery report** (`powercfg /batteryreport`).
 - **Graphics** *(NVIDIA dGPU models)*:
   - **GPU MUX**: Switch between Hybrid and Discrete GPU modes (requires a reboot to take effect).
   - **Live NVML readout**: Real-time GPU power draw (W) and graphics clock (MHz).
   - **NVAPI controls**: Core/Memory clock offsets (clamped to safe ranges), global FPS cap, and NVIDIA power management mode.
 - **Cooling**:
   - **Custom fan curves** (CPU & GPU) with safe presets and monotonic curve validation (dimmed if BIOS does not support custom curves).
-  - **Full-speed cooling** and **Fan dust cleaning** (auto-dimmed when unsupported by BIOS `02 08[5]`).
+  - **Full-speed cooling**, **Fan dust cleaning** (auto-dimmed when unsupported by BIOS `02 08[5]`), and **Fan noise diagnostics** with 1-click fixes.
 - **Display**:
-  - **Refresh rate**: Switch between supported panel rates (e.g. 165 / 120 / 100 / 75 / 60 Hz) or enable **Auto** (fastest on AC, 60 Hz on battery).
-  - **Color mode**: Switch color profiles / white balance via Intel `ControlLib.dll`. Automatically dimmed when running in Discrete GPU mode or when `ControlLib.dll` is unavailable.
+  - **Refresh rate**: Switch between supported panel rates (e.g. 165 / 120 / 100 / 75 / 60 Hz), enable **Auto** (fastest on AC, 60 Hz on battery) with optional **Fullscreen / game exclusion**, **Windows Dynamic Refresh Rate (DRR)**, and **Adaptive brightness (ALS)**.
+  - **External monitor brightness**: Hardware DDC/CI brightness sliders for connected external monitors.
+  - **Color & Eye Care**: Intel `ControlLib.dll` color profiles & native white, **Eye Care presets** (*Off / Cool / Standard / Warm*), **Per-User WCS `.icc`/`.icm` profiles**, **Shooter Shadow Boost** (*Off / Soft / Strong*), **Black curtain**, and **External display only** toggle.
 - **Keyboard**:
-  - **Keyboard backlight**: Off, Dim, Bright, or Auto (ambient light sensor), idle timeout, and optional night schedule. On legacy EC-only laptops where `F3` is hardware-controlled (such as `HBB-WX9`), the page displays a clear hardware notice and hides unused tiles/tray submenus.
+  - **Keyboard backlight**: Off, Dim, Bright, or Auto (ambient light sensor), idle timeout, night schedule, and **Smart backlight** (auto-off on screen lock and `≤ 20%` battery). On legacy EC-only laptops where `F3` is hardware-controlled (such as `HBB-WX9`), the page displays a clear hardware notice and hides unused tiles/tray submenus.
 - **Keys & Fn**:
   - **Fn lock**: Switch between standard F-keys and media keys.
-  - **F10 / F11 / F12 actions**: Map keys to H-Super, Screen Snip, Clipboard sidebar, or a custom app/command. On legacy hardware-handled models, F11/F12 are dimmed automatically and unlock if live WMI events are detected.
-- **Touchpad & System**:
+  - **Win-key lock**: Normal, Block standalone Win, or Block all Win + combinations (with optional `Ctrl+Win` shortcut).
+  - **F10 / F11 / F12 actions**: Map keys to primary actions or expand **Show more** for extra system/media actions, apps, Black curtain, or External-only. On legacy hardware-handled models, F11/F12 are dimmed automatically and unlock if live WMI events are detected.
+  - **Custom keybinds**: Configure up to 10 global 1–3 key chords (plus an optional **Numpad media pack** when a Numpad is detected).
+- **Touchpad**:
   - **Touchpad toggle**: Uses BIOS `02 10` with an automatic HID Touch Pad PnP fallback (`HID_DEVICE_UP:000D_U:0005`) for models where BIOS refuses software toggling.
   - **Goodix HID features**: Press sensitivity, haptic vibration strength, left-edge brightness swipe, right-edge volume swipe, and knuckle double-tap screenshot.
-  - **Wi-Fi toggle**: Fast native adapter status (`GetIfTable2`) and toggle.
-  - **Keep Awake**: Keep the system (and optionally the screen) awake for 30 min–4 hours or indefinitely, plus Remote mode (awake with screen off / lid closed).
-  - **Clipboard history (`Ctrl+Alt+V`)**: Custom native Direct2D slide-out sidebar storing both **text and images** (decodes DIB bitmaps into crisp thumbnails with automatic deduplication, bounded memory cache, and one-click restore).
-- **Drivers**: Check official HONOR / HUAWEI driver & BIOS updates (verified with `WinVerifyTrust` Authenticode before launch), and back up or restore third-party drivers via `pnputil` for a clean Windows reinstall.
+- **Sound**:
+  - Switch or cycle **Audio output** devices, pick **Realtek APO microphone pickup scenes** (*Single person / Group / Surroundings*), and switch speakers between **Spatial** and **Stereo**.
+- **Metrics**:
+  - Press **Start** / **Stop** to record live CPU, fan, battery, charger, memory, and dGPU charts at `1s / 3s / 5s / 10s / 30s` intervals, switch between compact grid and wide layout, hover any point for exact timestamped values, optionally save CSV batches (`Off` to `Every hour`) or export to **HWiNFO64**, and clear logs anytime. Zero polling overhead when stopped, and dGPU sleep stays tracked cleanly at `0` without waking an idle card.
+- **Keep Awake**:
+  - Keep the system (and optionally the screen) awake for 30 min–4 hours or indefinitely, plus Remote mode (awake with screen off / lid closed).
+- **Clipboard (`Ctrl+Alt+V`)**:
+  - Custom native Direct2D slide-out sidebar storing both **text and images** (decodes DIB bitmaps into crisp thumbnails with automatic deduplication, bounded memory cache, and one-click restore).
+- **Drivers**: Check official HONOR / HUAWEI driver & BIOS updates with live download progress, automatic nested `.zip` unpacking, and an explicit confirmation card (digital signature status, BIOS charger warning, or `.inf` count) before launching an installer or installing `.inf` packages via `pnputil`; also supports full driver backup and restore.
 - **Settings**:
   - **Appearance**: Theme (**System** / **Light** / **Dark**) and window backdrop (**Mica** / **Acrylic** / **None**), applied across the app, clipboard sidebar, and OSD popups.
-  - **Tray menu**: Choose between **Modern (WinUI)** and **Classic (Win32)** menu styles, and customize which items appear in the tray context menu.
-  - **Language & Maintenance**: `EN` / `RU` / `ZH`, Settings export/import (`.txt`), Copy diagnostics, Weekly GitHub update check, and Uninstall.
+  - **Tray menu**: Choose between **Modern (WinUI)** and **Classic (Win32)** menu styles, and place each module into **Main menu**, **More menu**, or **Hide from menu**.
+  - **Compatibility, System & Maintenance**: PC Manager compatibility mode, Wi-Fi / Camera / Mic / Touchscreen toggles, **Disable all background activity**, **Reset graphics driver**, **Reboot to UEFI**, `EN` / `RU` / `ZH` language, Settings export/import (`.txt`), Copy diagnostics, Weekly GitHub update check + 1-click SHA-256 updater, and Uninstall.
 
 ## Popups
 

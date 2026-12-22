@@ -881,8 +881,7 @@ unsafe extern "system" fn wnd_proc(
 
 fn single_line_preview(text: &str, max_chars: usize) -> String {
     let clean: String = text
-        .replace('\r', " ")
-        .replace('\n', " ")
+        .replace(['\r', '\n'], " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");

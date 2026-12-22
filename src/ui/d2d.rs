@@ -255,6 +255,7 @@ impl<'a> Canvas<'a> {
         unsafe { self.rt.FillRoundedRectangle(&rr, &self.brush) };
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn stroke_round_rect(
         &self,
         x: f32,
@@ -312,6 +313,7 @@ impl<'a> Canvas<'a> {
         unsafe { self.rt.DrawEllipse(&ell, &self.brush, stroke, None) };
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_ring_arc(
         &self,
         cx: f32,
@@ -360,6 +362,7 @@ impl<'a> Canvas<'a> {
         unsafe { self.rt.DrawGeometry(&geo, &self.brush, stroke, None) };
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_bgra_bitmap(
         &self,
         bgra: &[u8],
@@ -417,6 +420,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_icon(&self, glyph: &str, x: f32, y: f32, w: f32, h: f32, size: f32, color: Rgba) {
         let Ok(fmt) = self.ctx.icon_format(size) else {
             return;
@@ -435,6 +439,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text_ellipsis(
         &self,
         text: &str,
@@ -479,6 +484,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text(
         &self,
         text: &str,
@@ -493,6 +499,7 @@ impl<'a> Canvas<'a> {
         self.draw_text_aligned(text, x, y, w, h, size, semibold, color, false, false, false);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text_right(
         &self,
         text: &str,
@@ -507,6 +514,7 @@ impl<'a> Canvas<'a> {
         self.draw_text_aligned(text, x, y, w, h, size, semibold, color, false, true, true);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text_center(
         &self,
         text: &str,
@@ -521,6 +529,7 @@ impl<'a> Canvas<'a> {
         self.draw_text_aligned(text, x, y, w, h, size, semibold, color, true, true, false);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_text_aligned(
         &self,
         text: &str,

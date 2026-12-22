@@ -2,6 +2,30 @@
 
 All notable changes to **H-Super** will be documented in this file.
 
+## [1.2.0] - 2026-12-22
+
+### Added
+- **On-demand Metrics page**:
+  - Live pre-rasterized RGBA PNG charts (zero-flicker double-buffered display) with `<1 ms` hover tooltips across CPU (temperature, load, clock), Fan 1 & Fan 2 RPM, Battery (level, power, temperature), Charger wattage, Memory, and dGPU (temperature, load, power, clock).
+  - Explicit **Start / Stop** recording (`0%` background overhead when stopped), selectable `1s / 3s / 5s / 10s / 30s` intervals, compact grid vs wide card layout toggle, optional CSV batch logging (`Off / 1m / 5m / 30m / 1h`), **HWiNFO64** Custom Sensor registry export, and **Clear logs** cleanup.
+  - Continuous `0` handling for all 4 dGPU sensors during `D3cold` sleep while keeping GPU tiles hidden until dGPU becomes active at least once.
+- **Sound & Audio controls**:
+  - Quick **Audio output** switcher and cycle action across active Windows playback devices (Speakers, Headphones, Bluetooth) with OSD indicator.
+  - **Realtek APO microphone pickup scenes** (*Single person / Group / Surroundings*) alongside **Spatial vs Stereo** speaker modes.
+- **Display additions**:
+  - **Eye Care presets** (*Off / Cool / Standard / Warm*).
+  - **External monitor brightness (DDC/CI)** sliders via `dxva2.dll` directly on the Display page.
+  - **Skip auto refresh rate in fullscreen apps and games** toggle so active games/videos are not interrupted.
+- **Win-key Lock & Custom Keybinds (`Keys & Fn`)**:
+  - Software **Win-key lock** (*Normal / Block standalone Win / Block all Win + combos*) with optional `Ctrl+Win` shortcut toggle and OSD feedback.
+  - Up to **10 custom global keybinds** supporting 1–3 key chords (`WH_KEYBOARD_LL`), including media controls, volume/brightness, audio output switching, and a 1-click **Numpad media pack** (hidden automatically on laptops without a hardware Numpad).
+  - Collapsible extra hotkey actions drawer for `F10`/`F11`/`F12` so primary bindings stay clean.
+- **Driver Downloader UI, Nested Extraction & Confirmation**:
+  - Live `ProgressRing` / `ProgressBar` download progress (MB & `%`), automatic `.zip` extraction (including nested archives up to 2 levels with `canonicalize` Zip-Slip checks), installer priority detection (`.exe`/`.msi` vs `.inf` count), Authenticode verification, BIOS charger warning, and explicit **Install / Open folder / Cancel** confirmation card (using built-in `pnputil` elevation for `.inf` bundles), plus `YYYYMMDD` firmware date matching (`DriverDate`) and local confirmed package tracking (`Drivers.InstalledPackages`) so firmware updaters do not repeat after reboot.
+- **UI & Architecture**:
+  - Clickable **H-Super** sidebar header linking directly to the GitHub repository.
+  - Modularized `src/native/win32/`, `src/ui/main_window/`, and shared `src/ui/widgets.rs` helpers; unit test suite expanded to 134 tests.
+
 ## [1.1.2] - 2026-12-20
 
 ### Changed

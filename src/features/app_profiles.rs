@@ -78,25 +78,33 @@ pub fn save_rules(rules: &[AppProfileRule]) -> Result<(), String> {
     registry::write_hkcu_string(H_SUPER_KEY, "AppProfiles.Rules", Some(&json))
 }
 
-pub fn upsert_rule(mut rule: AppProfileRule) -> Result<(), String> {
+fn upsert_rule_in(rules: &mut Vec<AppProfileRule>, mut rule: AppProfileRule) -> Result<(), String> {
     let norm = normalize_exe_name(&rule.exe_name)
         .ok_or_else(|| "Executable name cannot be empty".to_string())?;
     rule.exe_name = norm;
-    let mut rules = list_rules();
     if let Some(existing) = rules.iter_mut().find(|r| r.exe_name == rule.exe_name) {
         *existing = rule;
     } else {
         rules.push(rule);
     }
+    Ok(())
+}
+
+fn remove_rule_in(rules: &mut Vec<AppProfileRule>, exe_name: &str) {
+    if let Some(norm) = normalize_exe_name(exe_name) {
+        rules.retain(|r| r.exe_name != norm);
+    }
+}
+
+pub fn upsert_rule(rule: AppProfileRule) -> Result<(), String> {
+    let mut rules = list_rules();
+    upsert_rule_in(&mut rules, rule)?;
     save_rules(&rules)
 }
 
 pub fn remove_rule(exe_name: &str) -> Result<(), String> {
-    let Some(norm) = normalize_exe_name(exe_name) else {
-        return Ok(());
-    };
     let mut rules = list_rules();
-    rules.retain(|r| r.exe_name != norm);
+    remove_rule_in(&mut rules, exe_name);
     save_rules(&rules)
 }
 
@@ -303,5 +311,54 @@ mod tests {
         }];
         assert!(find_matching_rule(&rules, "CS2.EXE").is_some());
         assert!(find_matching_rule(&rules, "notepad.exe").is_none());
+    }
+
+    #[test]
+    fn upserts_deduplicates_serializes_and_removes_rules() {
+        let mut rules = Vec::new();
+        assert!(upsert_rule_in(
+            &mut rules,
+            AppProfileRule {
+                exe_name: "   ".into(),
+                performance_mode: None,
+                turbo_mode: None,
+                refresh_hz: None,
+                color_mode: None,
+            }
+        )
+        .is_err());
+
+        upsert_rule_in(
+            &mut rules,
+            AppProfileRule {
+                exe_name: r"D:\Games\Dota2".into(),
+                performance_mode: Some("Performance".into()),
+                turbo_mode: Some("gaming".into()),
+                refresh_hz: Some(120),
+                color_mode: None,
+            },
+        )
+        .unwrap();
+        upsert_rule_in(
+            &mut rules,
+            AppProfileRule {
+                exe_name: "dota2.exe".into(),
+                performance_mode: Some("Hunter".into()),
+                turbo_mode: None,
+                refresh_hz: Some(165),
+                color_mode: Some("Vivid".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].performance_mode.as_deref(), Some("Hunter"));
+        assert_eq!(rules[0].refresh_hz, Some(165));
+
+        let json = serde_json::to_string(&rules).unwrap();
+        let parsed: Vec<AppProfileRule> = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, rules);
+
+        remove_rule_in(&mut rules, "DOTA2");
+        assert!(rules.is_empty());
     }
 }

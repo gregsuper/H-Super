@@ -5,7 +5,7 @@
 # H-Super
 
 **A tiny, fast alternative to HONOR & HUAWEI PC Manager.**<br>
-One ~2.8 MB exe in English, Russian, and Simplified Chinese. No background services, no telemetry, no ads, ~0.2 MB working set in the tray.
+One ~3.1 MB exe in English, Russian, and Simplified Chinese. No background services, no telemetry, no ads, ~0.2 MB working set in the tray.
 
 [![License: GPL v3](https://img.shields.io/badge/license-GPL%20v3-0b7a6b?style=flat-square)](LICENSE)
 ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=flat-square)
@@ -22,12 +22,12 @@ One ~2.8 MB exe in English, Russian, and Simplified Chinese. No background servi
 
 ## At a glance
 
-- **Tiny and quiet:** one ~2.8 MB native Rust executable (`HSuper.exe`). Uses a persistent WMI session, backs off sensor polling when idle, runs in Windows 11 Efficiency Mode (EcoQoS) in the tray, and trims its working set to ~0.2 MB.
+- **Tiny and quiet:** one ~3.1 MB native Rust executable (`HSuper.exe`). Uses a persistent WMI session, backs off sensor polling when idle, runs in Windows 11 Efficiency Mode (EcoQoS) in the tray, and trims its working set to ~0.2 MB.
 - **Broad laptop support (2019–2026):** works across modern **HONOR MagicBook** (including Core Ultra + RTX dGPU models with Hunter mode & GPU MUX) and older **HONOR / HUAWEI MateBook** platforms (`HBB-WX9`, Huawei PC Manager WMI/OSD events, HID PnP touchpad fallback, EC-only keyboard backlight auto-detection).
 - **Private:** no telemetry, no accounts, no ads, no silent auto-updater. Network requests happen only when you check for driver updates or enable the optional weekly GitHub release check.
 - **Speaks your language:** English, Russian (`ru`), and Simplified Chinese (`zh`), following Windows or your choice in Settings.
-- **Self-healing:** detects missing admin rights or missing OEM WMI driver (`HnOsd`/`HwOsd`), re-applies BIOS/EC settings after sleep/hibernate resume, logs panics and shutdowns, and adapts UI controls to your laptop's actual BIOS capabilities.
-- **Tested:** 93 automated unit tests (covering BIOS encoding, fan curves, NVAPI/NVML/battery/Wi-Fi ABI layouts, dGPU `D0`/`D3cold` power state parsing, CPU Turbo/iGPU/shadow boost curves, tray menu placement routing, OEM service & download/authenticode safety filters, diagnostics privacy, i18n key parity, and SHA-256/semver update checks) plus a built-in `--self-test` mode.
+- **Self-healing:** detects missing admin rights or missing OEM WMI driver (`HnOsd`/`HwOsd`), auto-repairs broken Task Scheduler tasks, re-applies BIOS/EC settings after sleep/hibernate resume, logs panics and shutdowns, and adapts UI controls to your laptop's actual BIOS capabilities.
+- **Tested:** 134 automated unit tests (covering BIOS encoding, fan curves, NVAPI/NVML/battery/Wi-Fi ABI layouts, dGPU `D0`/`D3cold` power state parsing, CPU Turbo/iGPU/shadow boost curves, metrics PNG rasterizer & CSV logging, Win-key lock & 1–3 key chord hooks, audio endpoint sorting, DDC/CI scaling, tray menu routing, OEM service & download/nested-zip/date-firmware/authenticode safety filters, diagnostics privacy, i18n key parity, and SHA-256/semver update checks) plus a built-in `--self-test` mode.
 
 ## Why
 
@@ -49,24 +49,30 @@ HONOR and HUAWEI PC Manager wrap a handful of useful hardware switches in multip
 - **Custom CPU & GPU fan curves** with built-in safe presets and monotonic validation, **Full-speed cooling**, **Fan dust cleaning**, and **Fan noise diagnostics** with 1-click fixes.
 
 **Display**
-- Refresh rate selector (e.g. 165 / 120 / 100 / 75 / 60 Hz), **Auto** mode (fastest on AC, 60 Hz on battery), **Windows Dynamic Refresh Rate (DRR)**, and **Adaptive brightness (ALS)**.
-- Color profiles & white balance via Intel `ControlLib.dll`, plus **Per-User WCS `.icc`/`.icm` profiles** (works on Intel/AMD/NVIDIA) and **Shooter Shadow Boost** (*Off / Soft / Strong*).
+- Refresh rate selector (e.g. 165 / 120 / 100 / 75 / 60 Hz), **Auto** mode (fastest on AC, 60 Hz on battery) with optional **Fullscreen / game exclusion**, **Windows Dynamic Refresh Rate (DRR)**, and **Adaptive brightness (ALS)**.
+- **External monitor brightness (DDC/CI)**: hardware brightness sliders for connected external displays via `dxva2.dll` directly on the Display page.
+- Color profiles & white balance via Intel `ControlLib.dll`, **Eye Care presets** (*Off / Cool / Standard / Warm*), **Per-User WCS `.icc`/`.icm` profiles** (works on Intel/AMD/NVIDIA), and **Shooter Shadow Boost** (*Off / Soft / Strong*).
 - **Black curtain** (0% brightness blackout without sleep) and **External display only** toggle.
 
 **Keyboard, Touchpad & Hotkeys**
 - Keyboard backlight levels (**Off**, **Dim**, **Bright**, **Auto**), idle timeout, night schedule, and **Smart backlight** (auto-off on `Win+L` lock screen and `≤ 20%` battery). Automatically falls back to legacy Huawei `\GLIV`/`\SLIV` (`02 06`/`02 07`) and detects EC-only hardware `F3` models (`HBB-WX9`), dimming software controls and hiding unused tiles.
-- **Fn lock** (standard F-keys vs media keys) and custom actions for **F10**, **F11**, and **F12** (including Black curtain & External display only, with legacy model detection and auto-unlock on live WMI events).
-- **F7** system-wide microphone mute + LED, **F8** camera privacy switch (even during active calls), **F9** native Wi-Fi toggle, **Fn+R** refresh rate cycle, and **Win-key lock** OSD.
+- **Fn lock** (standard F-keys vs media keys), **Win-key lock** (*Normal / Block standalone Win / Block all Win + combos*, plus optional `Ctrl+Win` toggle shortcut), and custom actions for **F10**, **F11**, and **F12** (with expandable extra actions, legacy model detection, and auto-unlock on live WMI events).
+- **Custom keybinds**: up to 10 global 1–3 key chords (`WH_KEYBOARD_LL`) for apps, system actions, audio output cycling, Win-key lock, or media playback — plus a 1-click **Numpad media pack** (shown automatically when a Numpad is present).
+- **F7** system-wide microphone mute + LED, **F8** camera privacy switch (even during active calls), **F9** native Wi-Fi toggle, and **Fn+R** refresh rate cycle.
 - **Touchpad**: BIOS toggle with automatic locale-independent HID PnP fallback (`HID_DEVICE_UP:000D_U:0005`), vibration strength, press sensitivity, left-edge brightness / right-edge volume swipes, and knuckle double-tap screenshot.
+
+**Sound & Metrics**
+- **Sound**: one-click **Audio output** switcher and cycle action across active playback devices, **Realtek APO microphone scenes** (*Single person / Group / Surroundings*), and **Spatial vs Stereo** speaker mode.
+- **Metrics**: on-demand real-time hardware charts (**Start / Stop**, `0%` battery impact when stopped) with selectable `1s–30s` intervals, compact 2-column or wide layout, instant hover tooltips, **dGPU D3cold sleep tracking** (keeps temperature, load, power, and clock aligned without waking an idle NVIDIA GPU), optional periodic CSV logging (`Off` to `Every hour`), **HWiNFO64** custom sensor export, and a 1-click log cleanup button.
 
 **System, Appearance & Maintenance**
 - **Appearance**: **System**, **Light**, and **Dark** themes with **Mica**, **Acrylic**, or **None** (solid) window backdrop — reflected across the main window, setup wizard, clipboard sidebar, and Direct2D OSD.
-- **Two tray menu styles & 3-way constructor**: Switch between the modern **WinUI** tray menu and the **Classic Win32** context menu, and place each module in **Main**, **More** (collapsible submenu), or **Hidden**.
+- **Two tray menu styles & 3-way constructor**: Switch between the modern **WinUI** tray menu and the **Classic Win32** context menu, and place each module in **Main**, **More** (collapsible submenu), or **Hidden** via a clean dropdown selector.
 - **PC Manager Compatibility mode**: optionally keep HONOR/HUAWEI PC Manager running (preserving Honor Connect / Huawei Share) without duplicate Fn/OSD triggers.
 - **BIOS Lid Power On** (`GPLO`/`SPLO`), **Keep Awake** timer (30 min to 4 hours or indefinite, optional screen-on and Remote lid-closed mode), **Disable all background activity**, **Reset graphics driver (`Win+Ctrl+Shift+B`)**, and **Reboot to UEFI**.
 - **Custom Clipboard History Sidebar (`Ctrl+Alt+V`)**: Built-in slide-out Direct2D sidebar for both **text and images** (native DIB thumbnail decoding, deduplication, bounded 16 MB image cache, one-click restore, and Acrylic/Mica backdrop).
-- **Drivers**: check official HONOR/HUAWEI driver & BIOS catalogs (verified via HTTPS + `WinVerifyTrust` Authenticode signature), and back up or restore installed third-party drivers.
-- **Settings & Maintenance**: export/import settings backup, one-click **Copy diagnostics** (no serial numbers), weekly GitHub release check (with `HTTP 403` rate-limit bypass) + **1-click SHA-256 verified update**, and clean uninstaller.
+- **Drivers**: check official HONOR/HUAWEI driver & BIOS catalogs with live download progress, automatic outer/nested `.zip` extraction (Zip-Slip checked), Authenticode signature & BIOS charger verification prompt before launching installers, and one-click driver backup / `.inf` restore via `pnputil`.
+- **Settings & Maintenance**: export/import settings backup, one-click **Copy diagnostics** (no serial numbers), weekly GitHub release check (with `HTTP 403` rate-limit bypass) + **1-click SHA-256 verified update**, clickable header repository link, and clean uninstaller.
 
 ## Popups
 

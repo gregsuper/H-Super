@@ -315,6 +315,53 @@ where
     });
 }
 
+/// Watches `root\wmi` `SELECT * FROM WmiMonitorBrightnessEvent` and invokes `on_level(brightness_pct)`
+/// when the built-in display brightness changes (used to sync DDC/CI external monitors).
+pub fn watch_brightness_events<F>(on_level: F)
+where
+    F: Fn(u8) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let _com = match ComGuard::init_mta() {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let Ok(services) = connect(r"root\wmi") else {
+            return;
+        };
+        let wql = BSTR::from("WQL");
+        let query = BSTR::from("SELECT * FROM WmiMonitorBrightnessEvent");
+        let Ok(enumerator) = (unsafe {
+            services.ExecNotificationQuery(
+                &wql,
+                &query,
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None,
+            )
+        }) else {
+            return;
+        };
+
+        loop {
+            let mut objs = [None];
+            let mut returned = 0u32;
+            let hr = unsafe { enumerator.Next(10_000, &mut objs, &mut returned) };
+            if hr.is_err() {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                continue;
+            }
+            if returned == 0 {
+                continue;
+            }
+            if let Some(obj) = objs[0].take() {
+                if let Some(lvl) = read_u32_prop(&obj, "Brightness") {
+                    on_level((lvl.min(100)) as u8);
+                }
+            }
+        }
+    });
+}
+
 /// Executes a read-only WQL query and returns the string value of `prop` from the first row.
 pub fn query_first_string(scope: &str, wql: &str, prop: &str) -> Result<String, String> {
     let _com = ComGuard::init_mta()?;
@@ -530,7 +577,7 @@ pub fn read_display_brightness() -> Option<u8> {
         .ok()
         .or_else(|| i32::try_from(&var).ok().and_then(|v| u32::try_from(v).ok()))
         .or_else(|| unsafe {
-            let inner = &(*var.as_raw()).Anonymous.Anonymous;
+            let inner = &var.as_raw().Anonymous.Anonymous;
             if inner.vt == VT_UI1.0 {
                 Some(inner.Anonymous.bVal as u32)
             } else {

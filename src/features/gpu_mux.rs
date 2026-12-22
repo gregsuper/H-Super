@@ -120,7 +120,8 @@ pub fn saved_mode() -> String {
         .unwrap_or_else(|| "Hybrid".to_string())
 }
 
-static CACHED_HW: Mutex<Option<(Option<u8>, Option<u8>, Instant)>> = Mutex::new(None);
+type HwIdsCache = Option<(Option<u8>, Option<u8>, Instant)>;
+static CACHED_HW: Mutex<HwIdsCache> = Mutex::new(None);
 
 fn invalidate_hw_cache() {
     if let Ok(mut g) = CACHED_HW.lock() {

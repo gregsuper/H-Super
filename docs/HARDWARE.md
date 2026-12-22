@@ -69,7 +69,8 @@ The same firmware raises `OemWMIEvent` in `root\wmi`. The low 16 bits of its `Fo
 
 | Key | Value | Purpose |
 | --- | --- | --- |
-| `HKCU\Software\HSuper` | — | All H-Super user preferences, capability caches, and update check timestamps |
+| `HKCU\Software\HSuper` | — | All H-Super user preferences, capability caches, custom keybinds, and update check timestamps |
+| `HKCU\Software\HWiNFO64\Sensors\Custom\H-Super` | `Name` / `Value` | Optional custom sensor export (`CPU`, `Battery`, `dGPU`, `Fan 1/2`, `Watts`) read by HWiNFO64 |
 | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\HSuper` | — | Windows Apps & Features uninstall entry |
 | `HKLM\SOFTWARE\HONOR\ASvidDMFT\Settings` | `CameraStatus` | `1` normal video, `0` black privacy frames (read per-frame by HONOR camera driver) |
 | `HKLM\SOFTWARE\AwinicAPO\mode` | `mode` | Speaker processing (`11` spatial, `1` stereo) |
@@ -77,9 +78,10 @@ The same firmware raises `OemWMIEvent` in `root\wmi`. The low 16 bits of its `Fo
 
 ## Display & Graphics
 
-- **Refresh rate**: Enumerates built-in panel modes (including Discrete GPU MUX fallback when no internal iGPU path is active) and switches via `ChangeDisplaySettingsExW`.
-- **Color modes**: Dynamically loads Intel `ControlLib.dll` when the panel is driven by the Intel iGPU; automatically dimmed in Discrete GPU mode or when `ControlLib.dll` is absent.
-- **NVIDIA NVML (`nvml.dll`)**: Dynamically loaded to read live GPU power draw (W) and graphics clock (MHz).
+- **Refresh rate**: Enumerates built-in panel modes (including Discrete GPU MUX fallback when no internal iGPU path is active) and switches via `ChangeDisplaySettingsExW` (optionally skipping automatic switches while a fullscreen app is active via `SHQueryUserNotificationState`).
+- **External monitor brightness (DDC/CI)**: Enumerates active non-internal monitors via `QueryDisplayConfig` / `EnumDisplayMonitors` and controls hardware VCP brightness over `dxva2.dll` (`GetPhysicalMonitorsFromHMONITOR`, `GetMonitorCapabilities`, `GetMonitorBrightness`, `SetMonitorBrightness`).
+- **Color modes, Eye Care & Shadow Boost**: Dynamically loads Intel `ControlLib.dll` when the panel is driven by the Intel iGPU; applies GDI `SetDeviceGammaRamp` curves cleanly for Eye Care (`cool`/`standard`/`warm`) and Shadow Boost (`soft`/`strong`) plus `mscms.dll` per-user `.icc`/`.icm` profiles.
+- **NVIDIA NVML (`nvml.dll`)**: Dynamically loaded to read live GPU temperature (°C), utilization (%), power draw (W), and graphics clock (MHz), strictly gated behind `CM_POWER_DATA` `D0`/`D3cold` sleep checks so an idle dGPU is never woken during telemetry polling.
 - **NVIDIA NVAPI (`nvapi64.dll`)**: Dynamically loaded for DRS settings (`NVDRS_SETTING_V1` size `0x3020`, version `0x0001_3020`, `u32CurrentValue` at `0x201C`) — global FPS cap and power management mode — plus P-State 2.0 clock offsets clamped to safe ranges.
   *(Note: NVIDIA Smooth Motion `0xB0D384C0` is restricted by NVIDIA to signed NDA `nvapi_pepQueryInterface` and returns `-160` on public NVAPI, so it is intentionally omitted from the UI.)*
 
@@ -89,6 +91,11 @@ The same firmware raises `OemWMIEvent` in `root\wmi`. The low 16 bits of its `Fo
 - **Battery IOCTLs**: `IOCTL_BATTERY_QUERY_TAG` (`0x294040`), `IOCTL_BATTERY_QUERY_INFORMATION` (`0x294044`) for design/full capacity & cycle count, and `IOCTL_BATTERY_QUERY_STATUS` (`0x29404C`) for live capacity & charge/discharge rate (mW). No admin rights required.
 - **Power overlay & lid**: `PowerGetEffectiveOverlayScheme` / `PowerSetActiveOverlayScheme`, active power plan lid-close subgroup `4f971e89-eebd-4455-a8de-9e59040e7347` / setting `5ca83367-6e45-459f-a27b-476b1d01c936`, and `SetThreadExecutionState` for Keep Awake / Remote mode.
 
+## Audio & Microphone (`src/features/audio.rs`)
+
+- **Playback endpoints**: Enumerates active CoreAudio render devices via `IMMDeviceEnumerator` and switches the Windows default console/multimedia/communications endpoint using `IPolicyConfig`.
+- **Microphone scenes**: Reads and updates Realtek Audio APO spatial/beamforming pickup scene codes (`Single = 2`, `Group = 3`, `Ambient = 19`) when supported by the system codec.
+
 ## Manufacturer update servers
 
-The Drivers page queries HONOR's official update platform (`update.platform.hihonorcloud.com`) and support catalog with laptop model, BIOS/driver versions, Windows version, and display language (never serial numbers). Downloads use HTTPS via `WinHTTP`, are restricted to trusted manufacturer domains, and `.exe`/`.msi`/`.cab` installers are verified with `WinVerifyTrust` (Authenticode) before launch.
+The Drivers page queries HONOR's official update platform (`update.platform.hihonorcloud.com`) and support catalog with laptop model, BIOS/driver versions, Windows version, and display language (never serial numbers). Downloads stream over HTTPS via `WinHTTP` with live byte progress, are restricted to trusted manufacturer domains, automatically unpack outer and nested `.zip` archives (`Expand-Archive` + `canonicalize` Zip-Slip containment), verify `.exe`/`.msi`/`.cab` installers with `WinVerifyTrust` (Authenticode), and wait for explicit user confirmation before launching the installer or importing `.inf` drivers via elevated `pnputil`.

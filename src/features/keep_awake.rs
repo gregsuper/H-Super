@@ -32,11 +32,12 @@ fn state_lock() -> &'static Mutex<Inner> {
     STATE.get_or_init(|| Mutex::new(Inner::default()))
 }
 
-pub fn snapshot() -> KeepAwakeState {
-    let keep_screen_on = registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Screen").unwrap_or(false);
-    let keep_apps_active = registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Apps").unwrap_or(false);
-    let remote_mode = registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Remote").unwrap_or(false);
-    let guard = state_lock().lock().unwrap();
+fn snapshot_from(
+    guard: &Inner,
+    keep_screen_on: bool,
+    keep_apps_active: bool,
+    remote_mode: bool,
+) -> KeepAwakeState {
     let active = guard.until_forever || guard.until.is_some();
     let until_iso = if guard.until_forever {
         Some(UNTIL_TURNED_OFF.to_string())
@@ -51,6 +52,14 @@ pub fn snapshot() -> KeepAwakeState {
         keep_apps_active,
         remote_mode,
     }
+}
+
+pub fn snapshot() -> KeepAwakeState {
+    let keep_screen_on = registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Screen").unwrap_or(false);
+    let keep_apps_active = registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Apps").unwrap_or(false);
+    let remote_mode = registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Remote").unwrap_or(false);
+    let guard = state_lock().lock().unwrap();
+    snapshot_from(&guard, keep_screen_on, keep_apps_active, remote_mode)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -198,19 +207,25 @@ pub fn start_remote_mode() -> Result<(), String> {
     Ok(())
 }
 
+fn effective_keep_screen(active: bool, remote: bool, keep_screen_pref: bool) -> Option<bool> {
+    if active {
+        Some(!remote && keep_screen_pref)
+    } else {
+        None
+    }
+}
+
 fn apply_execution_flags() {
     let active = {
         let guard = state_lock().lock().unwrap();
         guard.until_forever || guard.until.is_some()
     };
-    if !active {
-        win32::set_execution_state(false, false);
-        return;
-    }
     let remote = registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Remote").unwrap_or(false);
-    let keep_screen =
-        !remote && registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Screen").unwrap_or(false);
-    win32::set_execution_state(true, keep_screen);
+    let keep_screen_pref = registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Screen").unwrap_or(false);
+    match effective_keep_screen(active, remote, keep_screen_pref) {
+        Some(keep_screen) => win32::set_execution_state(true, keep_screen),
+        None => win32::set_execution_state(false, false),
+    }
 }
 
 #[cfg(test)]
@@ -231,5 +246,42 @@ mod tests {
         assert_eq!(parse_stored_until(&past.to_rfc3339(), now), StoredUntil::Expired);
         assert_eq!(parse_stored_until(&now.to_rfc3339(), now), StoredUntil::Expired);
         assert_eq!(parse_stored_until("not-a-timestamp", now), StoredUntil::Expired);
+    }
+
+    #[test]
+    fn builds_snapshots_and_suppresses_screen_wake_in_remote_mode() {
+        let idle = Inner::default();
+        let st_idle = snapshot_from(&idle, true, false, false);
+        assert!(!st_idle.active);
+        assert_eq!(st_idle.until_iso, None);
+        assert_eq!(st_idle.chosen_minutes, None);
+
+        let forever = Inner {
+            until: None,
+            until_forever: true,
+            chosen_minutes: None,
+            watcher_running: true,
+        };
+        let st_forever = snapshot_from(&forever, true, true, false);
+        assert!(st_forever.active);
+        assert_eq!(st_forever.until_iso.as_deref(), Some(UNTIL_TURNED_OFF));
+        assert!(st_forever.keep_apps_active);
+
+        let dt = Utc::now() + Duration::minutes(45);
+        let timed = Inner {
+            until: Some(dt),
+            until_forever: false,
+            chosen_minutes: Some(45),
+            watcher_running: true,
+        };
+        let st_timed = snapshot_from(&timed, false, false, true);
+        assert!(st_timed.active);
+        assert_eq!(st_timed.chosen_minutes, Some(45));
+        assert_eq!(st_timed.until_iso, Some(dt.to_rfc3339()));
+
+        assert_eq!(effective_keep_screen(false, false, true), None);
+        assert_eq!(effective_keep_screen(true, false, true), Some(true));
+        assert_eq!(effective_keep_screen(true, false, false), Some(false));
+        assert_eq!(effective_keep_screen(true, true, true), Some(false));
     }
 }
