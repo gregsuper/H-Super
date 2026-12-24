@@ -1,5 +1,5 @@
 use crate::features::{charge_limit, keyboard_light, performance_mode};
-use crate::hardware::{bios, specs};
+use crate::hardware::bios;
 use crate::native::win32;
 use serde::Serialize;
 
@@ -76,24 +76,12 @@ pub fn read_all() -> SensorSnapshot {
     let elevated = win32::is_elevated();
     let dgpu_state = win32::read_dgpu_power_state();
     let dgpu_power_state = dgpu_state.as_str().to_string();
-    let gpu_tel = if matches!(
-        dgpu_state,
-        win32::DgpuPowerState::Sleeping | win32::DgpuPowerState::NotPresent
-    ) {
-        win32::NvidiaGpuTelemetry::default()
-    } else {
+    let gpu_tel = if dgpu_state == win32::DgpuPowerState::Active {
         win32::read_nvidia_gpu_telemetry()
+    } else {
+        win32::NvidiaGpuTelemetry::default()
     };
-    let gpu_temp_c = gpu_tel.temp_c.or_else(|| {
-        if matches!(
-            dgpu_state,
-            win32::DgpuPowerState::Sleeping | win32::DgpuPowerState::NotPresent
-        ) {
-            None
-        } else {
-            specs::read_gpu_temp()
-        }
-    });
+    let gpu_temp_c = gpu_tel.temp_c;
     let cpu_load_pct = win32::read_cpu_load_percent();
     if !elevated {
         return SensorSnapshot {

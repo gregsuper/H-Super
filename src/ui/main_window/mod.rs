@@ -212,6 +212,8 @@ pub enum MainMsg {
     FanCurvePoint { idx: usize, value: u8 },
     // GPU OC & Power Limits
     GpuOcClocks { core: i32, mem: i32 },
+    FlushGpuOc,
+    GpuOcDone(Result<(), String>),
     ToggleGpuOcBoot(bool),
     GpuPowerLimits { tgp: u32, temp: u32, cpu: u32 },
     NvFpsLimit(u32),
@@ -280,7 +282,7 @@ pub enum MainMsg {
     UpdatesDone(Result<crate::maintenance::updater::ReleaseCheck, String>),
     OpenUpdateRelease,
     OpenRepository,
-    PrivDone(Result<(), String>),
+    PrivDone(&'static str, Result<(), String>),
     OpenUninstall,
 }
 
@@ -301,6 +303,10 @@ pub struct MainWindow {
     battery_report_loading: bool,
     battery_report_dps_blocked: bool,
     gpu_switching: bool,
+    gpu_power_pending: bool,
+    gpu_oc_in_flight: bool,
+    gpu_oc_queued: Option<(i32, i32)>,
+    gpu_oc_timer: Option<ComponentTimer>,
     gpu_reboot_needed: bool,
     tray_customize_open: bool,
     update_status: Option<String>,
@@ -378,6 +384,10 @@ impl Component for MainWindow {
             battery_report_loading: false,
             battery_report_dps_blocked: false,
             gpu_switching: false,
+            gpu_power_pending: false,
+            gpu_oc_in_flight: false,
+            gpu_oc_queued: None,
+            gpu_oc_timer: None,
             gpu_reboot_needed: false,
             tray_customize_open: false,
             update_status,
@@ -477,10 +487,31 @@ impl Component for MainWindow {
                 };
                 self.sensor_timer = Some(ctx.set_timeout(next_delay, MainMsg::TickSensors));
             }
-            MainMsg::PrivDone(res) => {
+            MainMsg::PrivDone(action, res) => {
+                if action == "gpu-power" {
+                    self.gpu_power_pending = false;
+                    match res {
+                        Ok(()) => {
+                            self.error = None;
+                            self.snap.gpu_oc = crate::features::gpu_oc::read_state();
+                        }
+                        Err(e) => {
+                            crate::maintenance::logger::warn(&format!(
+                                "PrivDone({action}) failed: {e}"
+                            ));
+                            self.error = Some(t(&e));
+                        }
+                    }
+                    return;
+                }
                 match res {
                     Ok(()) => self.error = None,
-                    Err(e) => self.error = Some(t(&e)),
+                    Err(e) => {
+                        crate::maintenance::logger::warn(&format!(
+                            "PrivDone({action}) failed: {e}"
+                        ));
+                        self.error = Some(t(&e));
+                    }
                 }
                 self.refresh(ctx);
             }
@@ -522,6 +553,8 @@ impl Component for MainWindow {
             | MainMsg::GpuMode(_)
             | MainMsg::GpuModeDone(_)
             | MainMsg::GpuOcClocks { .. }
+            | MainMsg::FlushGpuOc
+            | MainMsg::GpuOcDone(_)
             | MainMsg::ToggleGpuOcBoot(_)
             | MainMsg::GpuPowerLimits { .. }
             | MainMsg::NvFpsLimit(_)
@@ -757,8 +790,9 @@ impl Component for MainWindow {
                 );
             }
         }
+        let mut banners: Vec<View> = Vec::new();
         if let Some(err) = &self.error {
-            page_children.push(
+            banners.push(
                 InfoBar::new()
                     .is_open(true)
                     .is_closable(false)
@@ -768,7 +802,7 @@ impl Component for MainWindow {
             );
         }
         if let Some(info) = &self.info {
-            page_children.push(
+            banners.push(
                 InfoBar::new()
                     .is_open(true)
                     .is_closable(false)
@@ -778,18 +812,32 @@ impl Component for MainWindow {
             );
         }
 
+        let banner_slot: Border = if banners.is_empty() {
+            Border::new().grid_row(0)
+        } else {
+            Border::new()
+                .padding(Thickness::new(32.0, 16.0, 32.0, 0.0))
+                .grid_row(0)
+                .content(StackPanel::new().spacing(8.0).children(banners))
+        };
+
         page_children.extend(self.render_page(ctx, colors));
 
-        let content = ScrollView::new()
+        let scroll_view = ScrollView::new()
             .element_ref(&self.scroll_ref)
             .content_orientation(ScrollingContentOrientation::Vertical)
             .horizontal_scroll_bar_visibility(ScrollingScrollBarVisibility::Hidden)
             .vertical_scroll_bar_visibility(ScrollingScrollBarVisibility::Auto)
+            .grid_row(1)
             .content(
                 Border::new()
                     .padding(Thickness::new(32.0, 24.0, 32.0, 28.0))
                     .content(StackPanel::new().spacing(16.0).children(page_children)),
             );
+
+        let content = Grid::new()
+            .rows([GridLength::Auto, GridLength::Star(1.0)])
+            .children((banner_slot, scroll_view));
 
         let pane_icon: View = match Image::new().source_file(&input.logo_path) {
             Ok(img) => img
@@ -858,7 +906,7 @@ impl MainWindow {
         let done = ctx.completion();
         std::thread::spawn(move || {
             let res = privileged::run_action(action, &arg_owned, true);
-            let _ = done.complete(MainMsg::PrivDone(res));
+            let _ = done.complete(MainMsg::PrivDone(action, res));
         });
     }
 

@@ -1,6 +1,9 @@
 use crate::features::drivers;
+use crate::i18n::t;
 use crate::maintenance::logger;
 use crate::native::registry;
+use std::io::{Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const GITHUB_RELEASES_API: &str =
@@ -66,65 +69,80 @@ pub fn extract_tag_from_releases_html(html: &str) -> Option<String> {
     None
 }
 
-fn parse_release_api_json(
-    body: &str,
-) -> Option<(String, String, Option<String>, Option<String>)> {
-    let parsed = serde_json::from_str::<serde_json::Value>(body).ok()?;
-    let latest_tag = parsed["tag_name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let release_url = parsed["html_url"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| s.starts_with("https://"))
-        .unwrap_or(GITHUB_RELEASES_PAGE)
-        .to_string();
-    let mut exe_url = None;
-    let mut sums_url = None;
-    if let Some(assets) = parsed["assets"].as_array() {
-        for asset in assets {
-            let name = asset["name"].as_str().unwrap_or("");
-            let url = asset["browser_download_url"].as_str().unwrap_or("");
-            if !is_safe_release_url(url) {
-                continue;
-            }
-            if name.eq_ignore_ascii_case("HSuper.exe") {
-                exe_url = Some(url.to_string());
-            } else if name.eq_ignore_ascii_case("SHA256SUMS.txt") {
-                sums_url = Some(url.to_string());
-            }
-        }
-    }
-    Some((latest_tag.to_string(), release_url, exe_url, sums_url))
+const RELEASES: &str = "https://github.com/gregsuper/H-Super/releases";
+const EXE: &str = "HSuper.exe";
+const SUMS: &str = "SHA256SUMS.txt";
+
+struct ReleaseInfo {
+    tag: String,
+    assets: Option<ReleaseAssets>,
 }
 
-/// Fetches `(latest_tag, release_url, exe_download_url, sha256sums_url)`.
-/// Uses GitHub REST API first, and falls back to `github.com/.../releases/latest`
-/// when the API returns HTTP 403 (unauthenticated 60 req/hr rate limit) or fails.
-fn fetch_latest_release_info() -> Result<(String, String, Option<String>, Option<String>), String> {
+struct ReleaseAssets {
+    exe_url: String,
+    sums_url: String,
+    // The HTML fallback has no asset size metadata.
+    sizes: Option<AssetSizes>,
+}
+
+struct AssetSizes {
+    exe: u64,
+    sums: u64,
+}
+
+fn release_assets(tag: &str) -> Option<ReleaseAssets> {
+    if tag.len() > 80 || tag.contains("..") || parse_version_tuple(tag).is_none()
+        || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+    {
+        return None;
+    }
+    let base = format!("{RELEASES}/download/{tag}");
+    Some(ReleaseAssets {
+        exe_url: format!("{base}/{EXE}"),
+        sums_url: format!("{base}/{SUMS}"),
+        sizes: None,
+    })
+}
+
+fn parse_release_api_json(body: &str) -> Option<ReleaseInfo> {
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let tag = parsed["tag_name"].as_str()?.trim();
+    let mut expected = release_assets(tag)?;
+    // Allow notifications for incomplete releases, but never install them.
+    let assets = parsed["assets"].as_array().and_then(|list| {
+        let find = |name: &str, url: &str| {
+            let mut matches = list.iter().filter(|a| a["name"] == name);
+            let asset = matches.next()?;
+            if matches.next().is_some() || asset["browser_download_url"] != url {
+                return None;
+            }
+            asset["size"].as_u64().filter(|&size| size > 0)
+        };
+        expected.sizes = Some(AssetSizes {
+            sums: find(SUMS, &expected.sums_url)?,
+            exe: find(EXE, &expected.exe_url)?,
+        });
+        Some(expected)
+    });
+    Some(ReleaseInfo { tag: tag.into(), assets })
+}
+
+fn fetch_latest_release_info() -> Result<ReleaseInfo, String> {
     if let Ok(body) = drivers::winhttp_get_text_public(GITHUB_RELEASES_API) {
-        if let Some(info) = parse_release_api_json(&body) {
-            return Ok(info);
-        }
+        return parse_release_api_json(&body).ok_or_else(|| "Invalid release metadata".into());
     }
 
     logger::warn("GitHub API unavailable (e.g. HTTP 403 rate limit); falling back to releases/latest page");
     let html = drivers::winhttp_get_text_public(GITHUB_RELEASES_PAGE)?;
     let latest_tag = extract_tag_from_releases_html(&html)
         .ok_or_else(|| "Could not determine latest release tag from GitHub".to_string())?;
-    let release_url = format!("https://github.com/gregsuper/H-Super/releases/tag/{latest_tag}");
-    let exe_url = Some(format!(
-        "https://github.com/gregsuper/H-Super/releases/download/{latest_tag}/HSuper.exe"
-    ));
-    let sums_url = Some(format!(
-        "https://github.com/gregsuper/H-Super/releases/download/{latest_tag}/SHA256SUMS.txt"
-    ));
-    Ok((latest_tag, release_url, exe_url, sums_url))
+    let assets = release_assets(&latest_tag).ok_or("Invalid release tag")?;
+    Ok(ReleaseInfo { tag: latest_tag, assets: Some(assets) })
 }
 
 pub fn check_latest_release() -> Result<ReleaseCheck, String> {
-    let (latest_tag, release_url, _, _) = fetch_latest_release_info()?;
+    let latest_tag = fetch_latest_release_info()?.tag;
+    let release_url = format!("{RELEASES}/tag/{latest_tag}");
 
     let current = env!("CARGO_PKG_VERSION");
     let is_newer = is_newer_version(current, &latest_tag);
@@ -162,9 +180,8 @@ pub fn cached_available_update() -> Option<(String, String)> {
     if !is_newer_version(env!("CARGO_PKG_VERSION"), &tag) {
         return None;
     }
-    let url = registry::read_hkcu_string(registry::H_SUPER_KEY, "App.LatestReleaseUrl")
-        .filter(|s| s.starts_with("https://"))
-        .unwrap_or_else(|| GITHUB_RELEASES_PAGE.to_string());
+    release_assets(&tag)?;
+    let url = format!("{RELEASES}/tag/{tag}");
     Some((tag, url))
 }
 
@@ -198,9 +215,9 @@ pub fn maybe_check_weekly_in_background() {
 }
 
 pub fn is_safe_release_url(url: &str) -> bool {
-    url.starts_with("https://github.com/")
-        || url.starts_with("https://api.github.com/")
-        || url.starts_with("https://objects.githubusercontent.com/")
+    matches!(url, GITHUB_RELEASES_API | GITHUB_RELEASES_PAGE | "https://github.com/gregsuper/H-Super")
+        || url.strip_prefix(RELEASES).and_then(|path| path.strip_prefix("/tag/"))
+            .and_then(release_assets).is_some()
 }
 
 /// Pure-Rust SHA-256 (FIPS 180-4) returning lowercase 64-char hex digest.
@@ -291,60 +308,87 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 /// Parses a `SHA256SUMS.txt` file and extracts the 64-char hex digest for `target_filename`.
 pub fn parse_sha256sums_for(text: &str, target_filename: &str) -> Option<String> {
-    let target_lower = target_filename.to_ascii_lowercase();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+    let mut found = None;
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut parts = trimmed.split_whitespace();
+        let mut parts = line.split_whitespace();
         let hash = parts.next()?;
-        let name = parts.next()?.trim_start_matches('*');
-        if hash.len() == 64
-            && hash.chars().all(|c| c.is_ascii_hexdigit())
-            && name.to_ascii_lowercase().ends_with(&target_lower)
-        {
-            return Some(hash.to_ascii_lowercase());
+        let name = parts.next()?;
+        if parts.next().is_some() || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        if name.strip_prefix('*').unwrap_or(name).eq_ignore_ascii_case(target_filename) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(hash.to_ascii_lowercase());
         }
     }
-    None
+    found
 }
 
-/// Downloads the latest `HSuper.exe` from GitHub Releases, verifies it against `SHA256SUMS.txt`
-/// (when published), and launches an in-place update.
-pub fn download_and_apply_update() -> Result<String, String> {
-    let (latest_tag, _, exe_url, sums_url) = fetch_latest_release_info()?;
-
-    if !is_newer_version(env!("CARGO_PKG_VERSION"), &latest_tag) {
-        return Err(format!("Already up to date ({latest_tag})."));
+fn verified_download(
+    release: &ReleaseInfo,
+    mut get: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    let invalid = || t("Update blocked. The release files or SHA-256 checksum are missing or invalid.");
+    let assets = release.assets.as_ref().ok_or_else(invalid)?;
+    let sums = get(&assets.sums_url).map_err(|error| {
+        logger::warn(&format!("Update checksum download failed: {error}"));
+        invalid()
+    })?;
+    if assets.sizes.as_ref().is_some_and(|size| size.sums != sums.len() as u64) {
+        return Err(invalid());
     }
-
-    let exe_url = exe_url.ok_or_else(|| "HSuper.exe asset not found in release".to_string())?;
-    logger::info(&format!("Downloading update {latest_tag} from {exe_url}"));
-    let exe_bytes = drivers::winhttp_get_bytes_public(&exe_url)?;
-    if exe_bytes.len() < 1024 || &exe_bytes[..2] != b"MZ" {
-        return Err("Downloaded file is not a valid Windows executable".into());
+    let text = std::str::from_utf8(&sums).map_err(|_| invalid())?;
+    let expected = parse_sha256sums_for(text, EXE).ok_or_else(invalid)?;
+    let data = get(&assets.exe_url)?;
+    if data.len() < 1024 || !data.starts_with(b"MZ")
+        || assets.sizes.as_ref().is_some_and(|size| size.exe != data.len() as u64)
+        || sha256_hex(&data) != expected
+    {
+        return Err(invalid());
     }
+    logger::info(&format!("Update SHA-256 verified: {expected}"));
+    Ok(data)
+}
 
-    if let Some(s_url) = sums_url {
-        let sums_text = drivers::winhttp_get_text_public(&s_url)?;
-        if let Some(expected) = parse_sha256sums_for(&sums_text, "HSuper.exe") {
-            let actual = sha256_hex(&exe_bytes);
-            if actual != expected {
-                return Err(format!(
-                    "SHA-256 verification failed (expected {expected}, got {actual})"
-                ));
-            }
-            logger::info(&format!("Update SHA-256 verified: {actual}"));
+// Re-read the staged file and deny writes and replacement until ShellExecute returns.
+fn stage_update(bytes: &[u8]) -> Result<(std::path::PathBuf, std::fs::File), String> {
+    let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let path = std::env::temp_dir().join(format!("HSuper-update-{}-{id}.exe", std::process::id()));
+    let mut writer = std::fs::OpenOptions::new().create_new(true).write(true).share_mode(0)
+        .open(&path).map_err(|e| e.to_string())?;
+    let result = (|| -> Result<std::fs::File, std::io::Error> {
+        writer.write_all(bytes)?;
+        drop(writer);
+        let mut file = std::fs::OpenOptions::new().read(true)
+            .share_mode(windows::Win32::Storage::FileSystem::FILE_SHARE_READ.0).open(&path)?;
+        let mut copy = Vec::with_capacity(bytes.len());
+        (&mut file).take(bytes.len() as u64 + 1).read_to_end(&mut copy)?;
+        if copy != bytes {
+            return Err(std::io::Error::other("Staged update differs from the verified download"));
         }
+        Ok(file)
+    })();
+    result.map(|file| (path.clone(), file)).map_err(|e| {
+        let _ = std::fs::remove_file(&path);
+        e.to_string()
+    })
+}
+
+pub fn download_and_apply_update() -> Result<String, String> {
+    let release = fetch_latest_release_info()?;
+    if !is_newer_version(env!("CARGO_PKG_VERSION"), &release.tag) {
+        return Err(format!("Already up to date ({}).", release.tag));
     }
 
-    let tmp_exe = std::env::temp_dir().join(format!(
-        "HSuper-update-{}.exe",
-        latest_tag.replace('/', "_")
-    ));
-    std::fs::write(&tmp_exe, &exe_bytes)
-        .map_err(|e| format!("Failed to write update file: {e}"))?;
+    let exe_bytes = verified_download(&release, drivers::winhttp_get_bytes_public)?;
+    let (tmp_exe, guard) = stage_update(&exe_bytes)?;
+    let latest_tag = release.tag;
 
     let autostart_flag = if crate::maintenance::autostart::is_enabled() {
         "1"
@@ -368,7 +412,9 @@ pub fn download_and_apply_update() -> Result<String, String> {
             windows::core::PCWSTR::null(),
             windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
         );
+        drop(guard);
         if (hinst.0 as usize) <= 32 {
+            let _ = std::fs::remove_file(&tmp_exe);
             return Err("Could not launch downloaded installer".into());
         }
     }
@@ -418,6 +464,7 @@ mod tests {
         assert!(!is_safe_release_url("file:///C:/Windows/System32/calc.exe"));
         assert!(!is_safe_release_url("javascript:alert(1)"));
         assert!(!is_safe_release_url("https://evil.example.com/HSuper.exe"));
+        assert!(!is_safe_release_url("https://github.com/other/H-Super/releases/latest"));
         assert!(!is_safe_release_url(""));
     }
 
@@ -455,52 +502,82 @@ mod tests {
 
     #[test]
     fn parses_github_release_api_json_and_filters_unsafe_assets() {
-        assert!(parse_release_api_json("").is_none());
-        assert!(parse_release_api_json("{not json").is_none());
-        assert!(parse_release_api_json(r#"{"tag_name": "   "}"#).is_none());
-
-        let api_json = r#"{
+        for invalid in ["", "{bad", r#"{"tag_name":"  "}"#, r#"{"tag_name":"v2/other"}"#] {
+            assert!(parse_release_api_json(invalid).is_none());
+        }
+        let mut metadata = serde_json::json!({
             "tag_name": "v1.2.0",
-            "html_url": "https://github.com/gregsuper/H-Super/releases/tag/v1.2.0",
             "assets": [
-                {
-                    "name": "HSuper.exe",
-                    "browser_download_url": "https://evil.example.com/HSuper.exe"
-                },
-                {
-                    "name": "HSuper.exe",
-                    "browser_download_url": "https://github.com/gregsuper/H-Super/releases/download/v1.2.0/HSuper.exe"
-                },
-                {
-                    "name": "SHA256SUMS.txt",
-                    "browser_download_url": "https://objects.githubusercontent.com/github-production-release-asset/SHA256SUMS.txt"
-                }
+                {"name": EXE, "size": 1024, "browser_download_url": "https://github.com/gregsuper/H-Super/releases/download/v1.2.0/HSuper.exe"},
+                {"name": SUMS, "size": 76, "browser_download_url": "https://github.com/gregsuper/H-Super/releases/download/v1.2.0/SHA256SUMS.txt"}
             ]
-        }"#;
-        let (tag, rel_url, exe_url, sums_url) = parse_release_api_json(api_json).unwrap();
-        assert_eq!(tag, "v1.2.0");
-        assert_eq!(
-            rel_url,
-            "https://github.com/gregsuper/H-Super/releases/tag/v1.2.0"
-        );
-        assert_eq!(
-            exe_url.as_deref(),
-            Some("https://github.com/gregsuper/H-Super/releases/download/v1.2.0/HSuper.exe")
-        );
-        assert_eq!(
-            sums_url.as_deref(),
-            Some("https://objects.githubusercontent.com/github-production-release-asset/SHA256SUMS.txt")
-        );
+        });
+        let parse = |m: &serde_json::Value| parse_release_api_json(&m.to_string()).unwrap();
+        assert_eq!(parse(&metadata).assets.unwrap().sizes.unwrap().exe, 1024);
+        for url in [
+            "https://evil.example.com/HSuper.exe",
+            "https://github.com/other/H-Super/releases/download/v1.2.0/HSuper.exe",
+            "https://github.com/gregsuper/H-Super/releases/download/v1.1.0/HSuper.exe",
+        ] {
+            let mut other = metadata.clone();
+            other["assets"][0]["browser_download_url"] = url.into();
+            assert!(parse(&other).assets.is_none());
+        }
+        metadata["assets"].as_array_mut().unwrap().pop();
+        assert!(verified_download(&parse(&metadata), |_| panic!("incomplete release")).is_err());
+    }
 
-        let unsafe_only = r#"{
-            "tag_name": "v1.2.0",
-            "html_url": "http://github.com/insecure",
-            "assets": [{"name": "HSuper.exe", "browser_download_url": "http://github.com/HSuper.exe"}]
-        }"#;
-        let (_, fallback_url, blocked_exe, blocked_sums) =
-            parse_release_api_json(unsafe_only).unwrap();
-        assert_eq!(fallback_url, GITHUB_RELEASES_PAGE);
-        assert!(blocked_exe.is_none());
-        assert!(blocked_sums.is_none());
+    fn sample_release() -> ReleaseInfo {
+        ReleaseInfo { tag: "v1.2.0".into(), assets: release_assets("v1.2.0") }
+    }
+
+    #[test]
+    fn rejects_missing_malformed_ambiguous_or_wrong_file_sums_before_downloading_exe() {
+        let hash = "a".repeat(64);
+        for response in [
+            Err("HTTP 404".to_owned()),
+            Ok(Vec::new()),
+            Ok(format!("{hash}  old-HSuper.exe").into_bytes()),
+            Ok(format!("{hash}  dir/HSuper.exe").into_bytes()),
+            Ok(format!("{hash}  HSuper.exe extra").into_bytes()),
+            Ok(format!("{hash}  HSuper.exe\n{hash}  *HSuper.exe").into_bytes()),
+            Ok(b"bad  HSuper.exe".to_vec()),
+        ] {
+            assert!(verified_download(&sample_release(), |url| {
+                assert!(url.ends_with(SUMS));
+                response.clone()
+            }).is_err());
+        }
+    }
+
+    #[test]
+    fn requires_matching_bytes_and_size_for_installation() {
+        let mut exe = vec![0u8; 1024];
+        exe[..2].copy_from_slice(b"MZ");
+        let sums = format!("{}  HSuper.exe", sha256_hex(&exe));
+        let download = |url: &str| Ok(if url.ends_with(SUMS) { sums.as_bytes().to_vec() } else { exe.clone() });
+        let mut release = sample_release();
+        assert_eq!(verified_download(&release, download).unwrap(), exe);
+        let size = sums.len() as u64;
+        release.assets.as_mut().unwrap().sizes = Some(AssetSizes { exe: 1024, sums: size + 1 });
+        assert!(verified_download(&release, download).is_err());
+        release.assets.as_mut().unwrap().sizes = Some(AssetSizes { exe: 1025, sums: size });
+        assert!(verified_download(&release, download).is_err());
+        release.assets.as_mut().unwrap().sizes = Some(AssetSizes { exe: 1024, sums: size });
+        assert!(verified_download(&release, |url| {
+            let mut data = download(url)?;
+            if url.ends_with(EXE) { data[20] ^= 1; }
+            Ok(data)
+        }).is_err());
+        assert_eq!(verified_download(&release, download).unwrap(), exe);
+    }
+
+    #[test]
+    fn staged_bytes_cannot_be_overwritten_while_launching() {
+        let (path, guard) = stage_update(b"test data").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"test data");
+        assert!(std::fs::write(&path, b"other").is_err());
+        drop(guard);
+        std::fs::remove_file(path).unwrap();
     }
 }

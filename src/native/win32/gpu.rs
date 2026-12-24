@@ -41,31 +41,47 @@ struct NvmlSession {
     fns: Option<NvmlFns>,
     loaded: bool,
     dev_ptr: usize,
-    initialized: bool,
+    library_inited: bool,
+    cooldown_until: Option<std::time::Instant>,
 }
 
 static NVML_STATE: std::sync::Mutex<NvmlSession> = std::sync::Mutex::new(NvmlSession {
     fns: None,
     loaded: false,
     dev_ptr: 0,
-    initialized: false,
+    library_inited: false,
+    cooldown_until: None,
 });
 static NVML_SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Temporarily pauses NVML telemetry polling across sleep/resume, display switches,
+/// or transient NVML errors so `nvml.dll` is never called during PCIe transitions.
+pub fn pause_nvml_for(dur: std::time::Duration) {
+    if let Ok(mut st) = NVML_STATE.lock() {
+        st.dev_ptr = 0;
+        let target = std::time::Instant::now() + dur;
+        st.cooldown_until = Some(match st.cooldown_until {
+            Some(prev) if prev > target => prev,
+            _ => target,
+        });
+    }
+}
 
 /// Cleanly shuts down NVML and blocks further queries while the discrete GPU is unplugged
 /// or mid-transition, preventing `nvml.dll` 0xC0000005 crashes on stale device handles.
 pub fn suspend_nvml() {
     NVML_SUSPENDED.store(true, std::sync::atomic::Ordering::SeqCst);
+    let active = read_dgpu_power_state() == DgpuPowerState::Active;
     if let Ok(mut st) = NVML_STATE.lock() {
-        if st.initialized {
+        if st.library_inited && active {
             if let Some(shutdown) = st.fns.as_ref().and_then(|f| f.shutdown) {
                 unsafe {
                     let _ = shutdown();
                 }
             }
-            st.initialized = false;
-            st.dev_ptr = 0;
+            st.library_inited = false;
         }
+        st.dev_ptr = 0;
     }
 }
 
@@ -73,7 +89,7 @@ pub fn suspend_nvml() {
 pub fn resume_nvml() {
     if let Ok(mut st) = NVML_STATE.lock() {
         st.dev_ptr = 0;
-        st.initialized = false;
+        st.cooldown_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(800));
     }
     NVML_SUSPENDED.store(false, std::sync::atomic::Ordering::SeqCst);
 }
@@ -113,6 +129,57 @@ pub fn parse_cm_power_data(buf: &[u8]) -> DgpuPowerState {
         1 => DgpuPowerState::Active,
         2..=4 => DgpuPowerState::Sleeping,
         _ => DgpuPowerState::Unknown,
+    }
+}
+
+/// Match only present PCI devices. Driver registry entries can outlive a GPU or a driver upgrade.
+pub fn present_nvidia_model() -> Option<String> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+        SetupDiGetDeviceRegistryPropertyW, DIGCF_PRESENT, SPDRP_DEVICEDESC, SPDRP_HARDWAREID,
+        SP_DEVINFO_DATA,
+    };
+    use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+
+    let display = GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002be10318);
+    unsafe {
+        let devices = SetupDiGetClassDevsW(Some(&display), PCWSTR::null(), None, DIGCF_PRESENT).ok()?;
+        if devices.is_invalid() {
+            return None;
+        }
+        let result = (|| {
+            let mut model = None;
+            for index in 0.. {
+                let mut device = SP_DEVINFO_DATA {
+                    cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                    ..Default::default()
+                };
+                if let Err(e) = SetupDiEnumDeviceInfo(devices, index, &mut device) {
+                    return if e.code() == ERROR_NO_MORE_ITEMS.to_hresult() { model } else { None };
+                }
+                let read = |property| {
+                    let mut buf = [0u8; 2048];
+                    let mut len = 0;
+                    SetupDiGetDeviceRegistryPropertyW(
+                        devices, &device, property, None, Some(&mut buf), Some(&mut len),
+                    ).ok()?;
+                    let value: Vec<_> = buf.get(..len as usize)?.as_chunks::<2>().0.iter()
+                        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                        .take_while(|&ch| ch != 0).collect();
+                    String::from_utf16(&value).ok()
+                };
+                if read(SPDRP_HARDWAREID)?.to_ascii_uppercase().starts_with(r"PCI\VEN_10DE&") {
+                    // Power limits are machine-wide. Never guess which of two GPUs they affect.
+                    if model.is_some() {
+                        return None;
+                    }
+                    model = Some(read(SPDRP_DEVICEDESC)?);
+                }
+            }
+            None
+        })();
+        let _ = SetupDiDestroyDeviceInfoList(devices);
+        result
     }
 }
 
@@ -232,25 +299,30 @@ pub fn read_dgpu_power_state() -> DgpuPowerState {
 }
 
 pub fn read_nvidia_gpu_temp() -> Option<i32> {
+    read_nvidia_gpu_telemetry().temp_c.map(|t| t as i32)
+}
+
+fn should_poll_nvml(st: &mut NvmlSession) -> bool {
     if NVML_SUSPENDED.load(std::sync::atomic::Ordering::SeqCst) {
-        return None;
+        st.dev_ptr = 0;
+        return false;
     }
-    // Never wake a sleeping NVIDIA dGPU (D3cold) just to poll telemetry.
-    if matches!(
-        read_dgpu_power_state(),
-        DgpuPowerState::Sleeping | DgpuPowerState::NotPresent
-    ) {
-        // Clear cached NVML handles passively when asleep without calling nvmlShutdown (which could wake dGPU).
-        if let Ok(mut st) = NVML_STATE.lock() {
-            st.initialized = false;
-            st.dev_ptr = 0;
-        }
-        return None;
+    if st
+        .cooldown_until
+        .is_some_and(|until| std::time::Instant::now() < until)
+    {
+        return false;
     }
-    let mut st = NVML_STATE.lock().ok()?;
-    if NVML_SUSPENDED.load(std::sync::atomic::Ordering::SeqCst) {
-        return None;
+    // Strictly require D0 (Active) — never call nvml.dll while Sleeping, NotPresent, or Unknown (mid-transition).
+    if read_dgpu_power_state() != DgpuPowerState::Active {
+        // Drop cached handle passively without calling nvmlShutdown (which can wake D3cold or AV on dead PCIe).
+        st.dev_ptr = 0;
+        return false;
     }
+    true
+}
+
+fn ensure_nvml_handle(st: &mut NvmlSession) -> Option<(NvmlFns, *mut std::ffi::c_void)> {
     if !st.loaded {
         st.loaded = true;
         st.fns = unsafe {
@@ -294,76 +366,85 @@ pub fn read_nvidia_gpu_temp() -> Option<i32> {
     }
 
     let fns = st.fns?;
-    if !st.initialized || st.dev_ptr == 0 {
+    if !st.library_inited {
         if unsafe { (fns.init)() } != 0 {
+            st.cooldown_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
             return None;
         }
+        st.library_inited = true;
+    }
+
+    if st.dev_ptr == 0 {
         let mut dev = null_mut();
         if unsafe { (fns.get_handle)(0, &mut dev) } != 0 || dev.is_null() {
+            if let Some(shutdown) = fns.shutdown {
+                if read_dgpu_power_state() == DgpuPowerState::Active {
+                    unsafe {
+                        let _ = shutdown();
+                    }
+                    st.library_inited = false;
+                }
+            }
+            st.cooldown_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+            return None;
+        }
+        st.dev_ptr = dev as usize;
+    }
+
+    Some((fns, st.dev_ptr as *mut std::ffi::c_void))
+}
+
+pub fn read_nvidia_gpu_telemetry() -> NvidiaGpuTelemetry {
+    let Ok(mut st) = NVML_STATE.lock() else {
+        return NvidiaGpuTelemetry::default();
+    };
+    if !should_poll_nvml(&mut st) {
+        return NvidiaGpuTelemetry::default();
+    }
+    let Some((fns, mut dev)) = ensure_nvml_handle(&mut st) else {
+        return NvidiaGpuTelemetry::default();
+    };
+
+    let mut temp = 0u32;
+    let mut rc = unsafe { (fns.get_temp)(dev, 0, &mut temp) };
+    if rc != 0 || temp == 0 || temp >= 150 {
+        st.dev_ptr = 0;
+        if read_dgpu_power_state() != DgpuPowerState::Active {
+            st.cooldown_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+            return NvidiaGpuTelemetry::default();
+        }
+        if st.library_inited {
             if let Some(shutdown) = fns.shutdown {
                 unsafe {
                     let _ = shutdown();
                 }
             }
-            return None;
+            st.library_inited = false;
         }
-        st.initialized = true;
-        st.dev_ptr = dev as usize;
+        let Some((_, new_dev)) = ensure_nvml_handle(&mut st) else {
+            return NvidiaGpuTelemetry::default();
+        };
+        dev = new_dev;
+        temp = 0;
+        rc = unsafe { (fns.get_temp)(dev, 0, &mut temp) };
+        if rc != 0 || temp == 0 || temp >= 150 {
+            st.dev_ptr = 0;
+            st.cooldown_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+            return NvidiaGpuTelemetry::default();
+        }
     }
 
-    let mut temp = 0u32;
-    let mut rc = unsafe { (fns.get_temp)(st.dev_ptr as *mut _, 0, &mut temp) };
-    if rc != 0 || temp == 0 || temp >= 150 {
-        // Handle likely went stale across D3cold sleep; tear down and re-init immediately so the wake sample isn't dropped.
-        if let Some(shutdown) = fns.shutdown {
-            unsafe {
-                let _ = shutdown();
-            }
-        }
-        st.initialized = false;
-        st.dev_ptr = 0;
-        if unsafe { (fns.init)() } == 0 {
-            let mut dev = null_mut();
-            if unsafe { (fns.get_handle)(0, &mut dev) } == 0 && !dev.is_null() {
-                st.initialized = true;
-                st.dev_ptr = dev as usize;
-                temp = 0;
-                rc = unsafe { (fns.get_temp)(dev, 0, &mut temp) };
-            }
-        }
-    }
-    if rc == 0 && temp > 0 && temp < 150 {
-        Some(temp as i32)
-    } else {
-        if let Some(shutdown) = fns.shutdown {
-            unsafe {
-                let _ = shutdown();
-            }
-        }
-        st.initialized = false;
-        st.dev_ptr = 0;
-        None
-    }
-}
-
-pub fn read_nvidia_gpu_telemetry() -> NvidiaGpuTelemetry {
-    let temp_c = read_nvidia_gpu_temp().map(|t| t.max(0) as u32);
-    if temp_c.is_none() || NVML_SUSPENDED.load(std::sync::atomic::Ordering::SeqCst) {
-        return NvidiaGpuTelemetry::default();
-    }
-    let Ok(st) = NVML_STATE.lock() else {
+    let temp_c = Some(temp);
+    if NVML_SUSPENDED.load(std::sync::atomic::Ordering::SeqCst) {
         return NvidiaGpuTelemetry {
             temp_c,
             ..Default::default()
         };
-    };
-    let (Some(fns), true) = (st.fns, st.initialized && st.dev_ptr != 0) else {
-        return NvidiaGpuTelemetry {
-            temp_c,
-            ..Default::default()
-        };
-    };
-    let dev = st.dev_ptr as *mut std::ffi::c_void;
+    }
     let power_w = fns.get_power.and_then(|f| {
         let mut mw = 0u32;
         let rc = unsafe { f(dev, &mut mw) };

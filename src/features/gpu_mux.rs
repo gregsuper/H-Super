@@ -36,6 +36,14 @@ impl GpuMuxStatus {
     }
 }
 
+/// Confirms the discrete NVIDIA GPU is active (not unplugged in Integrated mode and
+/// actually present & started in Windows Device Manager). Works both in Hybrid and
+/// Discrete modes even when BIOS `06 2A` runtime state returns `None` or a non-`1` byte.
+pub fn is_dgpu_confirmed_active() -> bool {
+    read_status().is_dgpu_active()
+        && win32::read_dgpu_power_state() != win32::DgpuPowerState::NotPresent
+}
+
 fn mn_ioctl(cmd: [u8; 4]) -> Result<[u8; 4], String> {
     let wpath: Vec<u16> = MN_DEVICE_PATH.encode_utf16().chain(Some(0)).collect();
     let handle = unsafe {

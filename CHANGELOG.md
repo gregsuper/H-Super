@@ -2,6 +2,14 @@
 
 All notable changes to **H-Super** will be documented in this file.
 
+## [1.2.1] - 2026-12-25
+
+### Fixed
+- Fixed an `nvml.dll` `0xc0000005` access violation during dGPU PCIe/power transitions and sleep resume by polling NVML strictly in `D0` (`Active`), pairing `nvmlInit_v2`/`nvmlShutdown` cleanly across `D3cold` cycles, consolidating all four telemetry reads under one lock without duplicate error retries, and pausing NVML across suspend/resume and display changes.
+- Built-in updates require a matching SHA-256 entry for HSuper.exe from the same release. Missing, malformed, duplicate or mismatched checksums block installation.
+- Power controls now use separate Hunter Camp ranges for RTX 5060/5070 Laptop and RTX 5070 Ti Laptop, require Custom Mode (`02 19`) BIOS support (displaying a clear unsupported-by-BIOS message when firmware lacks `03 17`), and reject unsupported devices and out-of-range values before writing to the BIOS.
+- Eliminated UI freezes on GPU overclocking `+`/`-` buttons by serializing NVAPI access under one lock/session with 250 ms debounce and request coalescing, fixed `is_nvapi_supported()` permanently caching `false` if the dGPU was sleeping (`D3cold`) or switching at startup, stabilized active dGPU detection for overclock/power cards, pinned `InfoBar` error/status banners above the scroll area so lower-card errors remain visible, and added explicit charger-required messaging and warning logs when BIOS rejects power limits on battery.
+
 ## [1.2.0] - 2026-12-22
 
 ### Added

@@ -1234,9 +1234,13 @@ unsafe extern "system" fn bridge_wnd_proc(
             LRESULT(0)
         }
         WM_POWERBROADCAST => {
+            const PBT_APMSUSPEND: usize = 0x0004;
             const PBT_APMRESUMESUSPEND: usize = 0x0007;
             const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
-            if wparam.0 == PBT_APMRESUMEAUTOMATIC || wparam.0 == PBT_APMRESUMESUSPEND {
+            if wparam.0 == PBT_APMSUSPEND {
+                win32::pause_nvml_for(std::time::Duration::from_secs(5));
+            } else if wparam.0 == PBT_APMRESUMEAUTOMATIC || wparam.0 == PBT_APMRESUMESUSPEND {
+                win32::pause_nvml_for(std::time::Duration::from_secs(3));
                 crate::features::custom_binds::clear_runtime_state();
                 crate::features::win_key_lock::reset_filter();
                 on_system_resume();
@@ -1264,6 +1268,9 @@ unsafe extern "system" fn bridge_wnd_proc(
             LRESULT(0)
         }
         0x007E /* WM_DISPLAYCHANGE */ | 0x02E0 /* WM_DPICHANGED */ => {
+            if msg == 0x007E {
+                win32::pause_nvml_for(std::time::Duration::from_secs(2));
+            }
             osd_window::invalidate_display_cache();
             clipboard_window::reposition_if_open();
             send_app(AppMsg::Refresh);

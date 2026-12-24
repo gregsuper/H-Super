@@ -16,6 +16,8 @@
   - **GPU MUX**: Switch between Hybrid and Discrete GPU modes (requires a reboot to take effect).
   - **Live NVML readout**: Real-time GPU power draw (W) and graphics clock (MHz).
   - **NVAPI controls**: Core/Memory clock offsets (clamped to safe ranges), global FPS cap, and NVIDIA power management mode.
+  - **Power and temperature limits** follow the Hunter Camp configuration for the detected laptop GPU. The RTX 5060 and 5070 Laptop range is 60–100 W for GPU and 30–140 W for CPU. For the RTX 5070 Ti Laptop it is 60–115 W and 30–160 W. Both use 75–87°C for the GPU temperature limit. These are control ranges, not recommended settings.
+  - Controls require elevated access, an HONOR platform with a detected GPU MUX, one recognized NVIDIA laptop GPU and confirmation that the GPU is enabled. If the checks fail, no power limits are written. A saved value above the detected maximum is capped for display. Opening the page does not apply it.
 - **Cooling**:
   - **Custom fan curves** (CPU & GPU) with safe presets and monotonic curve validation (dimmed if BIOS does not support custom curves).
   - **Full-speed cooling**, **Fan dust cleaning** (auto-dimmed when unsupported by BIOS `02 08[5]`), and **Fan noise diagnostics** with 1-click fixes.
@@ -59,6 +61,7 @@ H-Super's Direct2D on-screen popups appear near the bottom center of the screen,
 
 - **Install**: Run `HSuper.exe`, keep **Start with Windows** checked, and click **Install**. It installs to `C:\Program Files\HSuper\HSuper.exe`, registers an elevated Task Scheduler autostart task (`HSuper`), disables conflicting HONOR/HUAWEI PC Manager and OEM OSD services/tasks, and starts in the tray.
 - **Update**: Run a newer `HSuper.exe` and click **Update**. The running copy exits cleanly, `HSuper.exe` is replaced, all settings in `HKCU\Software\HSuper` stay intact, and the new version starts in the tray.
+- **Built-in update verification** requires `SHA256SUMS.txt` from the same GitHub release and exactly one matching entry for `HSuper.exe`. When the GitHub API supplies the release, H-Super also checks both asset sizes. The fallback release page still requires the checksum. If verification fails, the installer stays closed. Retry after the release files are available. A checksum verifies file integrity and does not replace a publisher signature.
 - **Uninstall**: Open **H-Super -> Settings -> Uninstall** or Windows **Settings -> Apps -> H-Super**. You can choose whether to keep your settings and whether to reset the charge limit back to 100%. OEM services disabled during installation are re-enabled automatically.
 
 > [!NOTE]

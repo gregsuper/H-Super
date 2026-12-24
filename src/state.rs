@@ -636,7 +636,8 @@ mod tests {
             },
             gpu_oc: crate::features::gpu_oc::GpuOcState {
                 nvapi_supported: false,
-                power_limits_supported: false,
+                dgpu_active: false,
+                power_limits: None,
                 core_offset_mhz: 0,
                 mem_offset_mhz: 0,
                 apply_on_boot: false,

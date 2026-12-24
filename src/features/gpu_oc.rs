@@ -1,8 +1,10 @@
 use crate::hardware::bios;
+use crate::hardware::vendor::LaptopVendor;
+use crate::i18n::t;
 use crate::native::registry::{self, H_SUPER_KEY};
 use crate::native::win32;
 use serde::Serialize;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const CORE_MIN_MHZ: i32 = 0;
 pub const CORE_MAX_MHZ: i32 = 200;
@@ -10,21 +12,68 @@ pub const MEM_MIN_MHZ: i32 = 0;
 pub const MEM_MAX_MHZ: i32 = 500;
 
 pub const TGP_MIN_W: u32 = 60;
-pub const TGP_MAX_W: u32 = 115;
 pub const TEMP_MIN_C: u32 = 75;
 pub const TEMP_MAX_C: u32 = 87;
 pub const CPU_MIN_W: u32 = 30;
-pub const CPU_MAX_W: u32 = 160;
 pub const FPS_LIMIT_CHOICES: &[u32] = &[0, 30, 45, 60, 90, 120, 144, 165, 240];
 
 const DRS_FRL_FPS_ID: u32 = 0x1083_5002;
 const DRS_PREFERRED_PSTATE_ID: u32 = 0x1057_EB71;
 
+/// Upper bounds from HunterCampCustomMode.xml, shared by the UI and the privileged writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerLimits {
+    pub tgp_max_w: u32,
+    pub cpu_max_w: u32,
+}
+
+impl PowerLimits {
+    fn for_gpu(name: &str) -> Option<Self> {
+        let normalized = name.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
+        let (tgp_max_w, cpu_max_w) = match normalized.as_str() {
+            "NVIDIA GEFORCE RTX 5060 LAPTOP GPU" | "NVIDIA GEFORCE RTX 5070 LAPTOP GPU" => (100, 140),
+            "NVIDIA GEFORCE RTX 5070 TI LAPTOP GPU" => (115, 160),
+            _ => return None,
+        };
+        Some(Self { tgp_max_w, cpu_max_w })
+    }
+
+    pub fn validate(self, tgp: u32, temp: u32, cpu: u32) -> Result<(), String> {
+        if !(TGP_MIN_W..=self.tgp_max_w).contains(&tgp)
+            || !(TEMP_MIN_C..=TEMP_MAX_C).contains(&temp)
+            || !(CPU_MIN_W..=self.cpu_max_w).contains(&cpu)
+        {
+            return Err(t("Power or temperature is outside the limits for this GPU."));
+        }
+        Ok(())
+    }
+}
+
+fn supports_power_controls(vendor: LaptopVendor, mux: bool, custom_cooling: bool) -> bool {
+    // BIOS custom power/thermal limits (03_17) are gated on Custom Mode / Tuning Hub support (02_19).
+    vendor == LaptopVendor::Honor && mux && custom_cooling
+}
+
+fn power_limits() -> Option<PowerLimits> {
+    if !win32::is_elevated()
+        || !supports_power_controls(
+            LaptopVendor::detect(),
+            crate::features::gpu_mux::is_supported(),
+            crate::features::cooling::probe_support().1,
+        )
+    {
+        return None;
+    }
+    PowerLimits::for_gpu(&win32::present_nvidia_model()?)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuOcState {
     pub nvapi_supported: bool,
-    pub power_limits_supported: bool,
+    pub dgpu_active: bool,
+    pub power_limits: Option<PowerLimits>,
     pub core_offset_mhz: i32,
     pub mem_offset_mhz: i32,
     pub apply_on_boot: bool,
@@ -36,25 +85,32 @@ pub struct GpuOcState {
 }
 
 pub fn is_nvapi_supported() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        if !crate::features::gpu_mux::read_status().is_dgpu_active() {
-            // If dGPU is currently off, still check if nvapi64.dll exists on the system
-            return unsafe {
-                windows::Win32::System::LibraryLoader::LoadLibraryW(windows::core::w!(
-                    "nvapi64.dll"
-                ))
-                .is_ok()
-            };
-        }
-        probe_nvapi_gpu_handle().is_some()
-    })
+    static CONFIRMED: AtomicBool = AtomicBool::new(false);
+    if CONFIRMED.load(Ordering::Relaxed) {
+        return true;
+    }
+    if load_nvapi_query().is_none() {
+        return false;
+    }
+    if !crate::features::gpu_mux::read_status().is_dgpu_active() {
+        // Discrete GPU is turned off right now (Integrated / Smart on battery);
+        // nvapi64.dll is present, so report supported without waking or latching false.
+        return true;
+    }
+    if win32::read_dgpu_power_state() != win32::DgpuPowerState::Active {
+        // Avoid waking a sleeping D3cold GPU via NvAPI_EnumPhysicalGPUs; verify via PnP.
+        return win32::present_nvidia_model().is_some();
+    }
+    if probe_nvapi_gpu_handle().is_some() {
+        CONFIRMED.store(true, Ordering::Relaxed);
+        return true;
+    }
+    false
 }
 
 pub fn read_state() -> GpuOcState {
     let nvapi_supported = is_nvapi_supported();
-    let power_limits_supported =
-        crate::features::gpu_mux::is_supported() && crate::features::cooling::is_supported();
+    let power_limits = power_limits();
     let core_offset_mhz = registry::read_hkcu_dword(H_SUPER_KEY, "GpuOc.CoreMhz")
         .map(|v| (v as i32).clamp(CORE_MIN_MHZ, CORE_MAX_MHZ))
         .unwrap_or(0);
@@ -64,13 +120,13 @@ pub fn read_state() -> GpuOcState {
     let apply_on_boot =
         registry::read_hkcu_flag(H_SUPER_KEY, "GpuOc.ApplyOnBoot").unwrap_or(false);
     let max_tgp_w = registry::read_hkcu_dword(H_SUPER_KEY, "GpuOc.MaxTgpW")
-        .map(|v| v.clamp(TGP_MIN_W, TGP_MAX_W))
+        .and_then(|v| power_limits.map(|limits| v.clamp(TGP_MIN_W, limits.tgp_max_w)))
         .unwrap_or(100);
     let max_temp_c = registry::read_hkcu_dword(H_SUPER_KEY, "GpuOc.MaxTempC")
         .map(|v| v.clamp(TEMP_MIN_C, TEMP_MAX_C))
         .unwrap_or(87);
     let cpu_wattage_w = registry::read_hkcu_dword(H_SUPER_KEY, "GpuOc.CpuWattW")
-        .map(|v| v.clamp(CPU_MIN_W, CPU_MAX_W))
+        .and_then(|v| power_limits.map(|limits| v.clamp(CPU_MIN_W, limits.cpu_max_w)))
         .unwrap_or(65);
     let fps_limit = registry::read_hkcu_dword(H_SUPER_KEY, "GpuOc.FpsLimit").unwrap_or(0);
     let nv_power_mode = registry::read_hkcu_string(H_SUPER_KEY, "GpuOc.NvPowerMode")
@@ -79,7 +135,8 @@ pub fn read_state() -> GpuOcState {
 
     GpuOcState {
         nvapi_supported,
-        power_limits_supported,
+        dgpu_active: crate::features::gpu_mux::is_dgpu_confirmed_active(),
+        power_limits,
         core_offset_mhz,
         mem_offset_mhz,
         apply_on_boot,
@@ -95,31 +152,61 @@ pub fn set_apply_on_boot(enable: bool) {
     let _ = registry::write_hkcu_flag(H_SUPER_KEY, "GpuOc.ApplyOnBoot", Some(enable));
 }
 
+static NVAPI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn apply_clocks(core_mhz: i32, mem_mhz: i32) -> Result<(), String> {
-    if !crate::features::gpu_mux::read_status().is_dgpu_active() {
+    if !crate::features::gpu_mux::is_dgpu_confirmed_active() {
         return Err("Discrete NVIDIA GPU is currently turned off.".into());
     }
     let core = core_mhz.clamp(CORE_MIN_MHZ, CORE_MAX_MHZ);
     let mem = mem_mhz.clamp(MEM_MIN_MHZ, MEM_MAX_MHZ);
-    nvapi_set_pstate20_delta(0, core * 1000)?;
-    nvapi_set_pstate20_delta(4, mem * 1000)?;
+    // Avoid NVML/NVAPI contention if NVAPI needs to wake the dGPU from D3cold.
+    win32::pause_nvml_for(std::time::Duration::from_secs(2));
+    {
+        let _guard = NVAPI_LOCK.lock().ok();
+        let qi = load_nvapi_query().ok_or_else(|| "nvapi64.dll not available".to_string())?;
+        let gpu = probe_nvapi_gpu_handle_unlocked(qi)
+            .ok_or_else(|| "No active NVIDIA GPU found".to_string())?;
+        let set_ptr = unsafe { qi(0x0F4D_AE6B) }; // NvAPI_GPU_SetPstates20
+        if set_ptr.is_null() {
+            return Err("NvAPI_GPU_SetPstates20 not exported".into());
+        }
+        let set_fn: NvApiSetPstates20Fn = unsafe { std::mem::transmute(set_ptr) };
+        for (domain_id, delta_khz) in [(0u32, core * 1000), (4u32, mem * 1000)] {
+            let buf = build_pstate20_buf(domain_id, delta_khz);
+            let rc = unsafe { set_fn(gpu, buf.as_ptr()) };
+            if rc != 0 {
+                return Err(format!("NvAPI_GPU_SetPstates20 failed (code {rc})"));
+            }
+        }
+    }
     let _ = registry::write_hkcu_dword(H_SUPER_KEY, "GpuOc.CoreMhz", Some(core as u32));
     let _ = registry::write_hkcu_dword(H_SUPER_KEY, "GpuOc.MemMhz", Some(mem as u32));
     Ok(())
 }
 
 /// Applies BIOS GPU/CPU power & thermal limits (`03 17 FF <tgp-60> <temp> <cpu_w>`).
-pub fn apply_power_limits(max_tgp_w: u32, max_temp_c: u32, cpu_wattage_w: u32) -> Result<(), String> {
-    let tgp = max_tgp_w.clamp(TGP_MIN_W, TGP_MAX_W);
-    let temp = max_temp_c.clamp(TEMP_MIN_C, TEMP_MAX_C);
-    let cpu_w = cpu_wattage_w.clamp(CPU_MIN_W, CPU_MAX_W);
+pub fn apply_power_limits(tgp: u32, temp: u32, cpu_w: u32) -> Result<(), String> {
+    // Repeat the hardware checks here: CLI commands and elevated helpers bypass the UI.
+    let limits = power_limits().ok_or_else(|| t("Power limits could not be verified for this laptop."))?;
+    limits.validate(tgp, temp, cpu_w)?;
+    if !crate::features::gpu_mux::is_dgpu_confirmed_active() {
+        return Err(t("Could not confirm that the discrete GPU is active."));
+    }
 
-    bios::run(bios::command(
+    if let Err(e) = bios::run(bios::command(
         0x03,
         0x17,
-        &[0xFF, (tgp - 60) as u8, temp as u8, cpu_w as u8],
-    ))
-    .map_err(|e| e.to_string())?;
+        &[0xFF, (tgp - TGP_MIN_W) as u8, temp as u8, cpu_w as u8],
+    )) {
+        crate::maintenance::logger::warn(&format!(
+            "apply_power_limits({tgp}, {temp}, {cpu_w}) failed: {e}"
+        ));
+        if !crate::win32::get_power_state().plugged_in {
+            return Err(t("Connect the charger to adjust power limits."));
+        }
+        return Err(e.to_string());
+    }
 
     let _ = registry::write_hkcu_dword(H_SUPER_KEY, "GpuOc.MaxTgpW", Some(tgp));
     let _ = registry::write_hkcu_dword(H_SUPER_KEY, "GpuOc.MaxTempC", Some(temp));
@@ -205,6 +292,7 @@ fn nvapi_drs_set_u32(setting_id: u32, value: u32) -> Result<(), String> {
     type DrsSetSettingFn =
         unsafe extern "C" fn(*mut core::ffi::c_void, *mut core::ffi::c_void, *const u8) -> i32;
 
+    let _guard = NVAPI_LOCK.lock().ok();
     let qi = load_nvapi_query().ok_or_else(|| "nvapi64.dll not available".to_string())?;
     unsafe {
         let init_ptr = qi(0x0150_E828);
@@ -299,8 +387,7 @@ fn load_nvapi_query() -> Option<QueryInterfaceFn> {
     }
 }
 
-fn probe_nvapi_gpu_handle() -> Option<*mut core::ffi::c_void> {
-    let qi = load_nvapi_query()?;
+fn probe_nvapi_gpu_handle_unlocked(qi: QueryInterfaceFn) -> Option<*mut core::ffi::c_void> {
     unsafe {
         let init_ptr = qi(0x0150_E828); // NvAPI_Initialize
         let enum_ptr = qi(0xE5AC_921F); // NvAPI_EnumPhysicalGPUs
@@ -321,23 +408,10 @@ fn probe_nvapi_gpu_handle() -> Option<*mut core::ffi::c_void> {
     }
 }
 
-/// Calls `NvAPI_GPU_SetPstates20` (`0x0F4DAE6B`) with `NV_GPU_PERF_PSTATES20_INFO_V2` (`0x00031CF8`).
-/// `domain_id`: `0` = Graphics/Core, `4` = Memory/VRAM.
-fn nvapi_set_pstate20_delta(domain_id: u32, delta_khz: i32) -> Result<(), String> {
-    let qi = load_nvapi_query().ok_or_else(|| "nvapi64.dll not available".to_string())?;
-    let gpu = probe_nvapi_gpu_handle().ok_or_else(|| "No active NVIDIA GPU found".to_string())?;
-    let set_ptr = unsafe { qi(0x0F4D_AE6B) }; // NvAPI_GPU_SetPstates20
-    if set_ptr.is_null() {
-        return Err("NvAPI_GPU_SetPstates20 not exported".into());
-    }
-
-    let buf = build_pstate20_buf(domain_id, delta_khz);
-    let set_fn: NvApiSetPstates20Fn = unsafe { std::mem::transmute(set_ptr) };
-    let rc = unsafe { set_fn(gpu, buf.as_ptr()) };
-    if rc != 0 {
-        return Err(format!("NvAPI_GPU_SetPstates20 failed (code {rc})"));
-    }
-    Ok(())
+fn probe_nvapi_gpu_handle() -> Option<*mut core::ffi::c_void> {
+    let _guard = NVAPI_LOCK.lock().ok();
+    let qi = load_nvapi_query()?;
+    probe_nvapi_gpu_handle_unlocked(qi)
 }
 
 #[cfg(test)]
@@ -349,10 +423,40 @@ mod tests {
         assert_eq!(999i32.clamp(CORE_MIN_MHZ, CORE_MAX_MHZ), 200);
         assert_eq!((-50i32).clamp(CORE_MIN_MHZ, CORE_MAX_MHZ), 0);
         assert_eq!(1000i32.clamp(MEM_MIN_MHZ, MEM_MAX_MHZ), 500);
-        assert_eq!(200u32.clamp(TGP_MIN_W, TGP_MAX_W), 115);
-        assert_eq!(40u32.clamp(TGP_MIN_W, TGP_MAX_W), 60);
         assert_eq!(95u32.clamp(TEMP_MIN_C, TEMP_MAX_C), 87);
-        assert_eq!(250u32.clamp(CPU_MIN_W, CPU_MAX_W), 160);
+    }
+
+    #[test]
+    fn enforces_hunter_camp_ranges_for_each_laptop_gpu() {
+        for (gpu, tgp, cpu) in [("5060", 100, 140), ("5070", 100, 140), ("5070 Ti", 115, 160)] {
+            let name = format!(" NVIDIA GeForce RTX  {gpu} Laptop GPU ");
+            let limits = PowerLimits::for_gpu(&name.to_lowercase()).unwrap();
+            assert_eq!((limits.tgp_max_w, limits.cpu_max_w), (tgp, cpu));
+            assert!(limits.validate(60, 75, 30).is_ok());
+            assert!(limits.validate(tgp, 87, cpu).is_ok());
+            for args in [(59, 75, 30), (60, 74, 30), (60, 75, 29),
+                         (tgp+1, 87, cpu), (tgp, 88, cpu), (tgp, 87, cpu+1)] {
+                assert!(limits.validate(args.0, args.1, args.2).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn supports_power_controls_requires_honor_mux_and_custom_cooling() {
+        assert!(!supports_power_controls(LaptopVendor::Honor, true, false));
+        assert!(!supports_power_controls(LaptopVendor::Honor, false, true));
+        assert!(!supports_power_controls(LaptopVendor::Other, true, true));
+        assert!(!supports_power_controls(LaptopVendor::Huawei, true, true));
+        assert!(supports_power_controls(LaptopVendor::Honor, true, true));
+    }
+
+    #[test]
+    fn rejects_unknown_or_ambiguous_gpu_names() {
+        for name in ["", "NVIDIA GeForce RTX 5070 Ti", "NVIDIA GeForce RTX 5070 SUPER Laptop GPU",
+                     "NVIDIA GeForce RTX 50700 Laptop GPU", "NVIDIA GeForce RTX 5080 Laptop GPU",
+                     "AMD Radeon Graphics", "NVIDIA GeForce MX350"] {
+            assert_eq!(PowerLimits::for_gpu(name), None);
+        }
     }
 
     #[test]

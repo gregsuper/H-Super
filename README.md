@@ -27,7 +27,7 @@ One ~3.1 MB exe in English, Russian, and Simplified Chinese. No background servi
 - **Private:** no telemetry, no accounts, no ads, no silent auto-updater. Network requests happen only when you check for driver updates or enable the optional weekly GitHub release check.
 - **Speaks your language:** English, Russian (`ru`), and Simplified Chinese (`zh`), following Windows or your choice in Settings.
 - **Self-healing:** detects missing admin rights or missing OEM WMI driver (`HnOsd`/`HwOsd`), auto-repairs broken Task Scheduler tasks, re-applies BIOS/EC settings after sleep/hibernate resume, logs panics and shutdowns, and adapts UI controls to your laptop's actual BIOS capabilities.
-- **Tested:** 134 automated unit tests (covering BIOS encoding, fan curves, NVAPI/NVML/battery/Wi-Fi ABI layouts, dGPU `D0`/`D3cold` power state parsing, CPU Turbo/iGPU/shadow boost curves, metrics PNG rasterizer & CSV logging, Win-key lock & 1–3 key chord hooks, audio endpoint sorting, DDC/CI scaling, tray menu routing, OEM service & download/nested-zip/date-firmware/authenticode safety filters, diagnostics privacy, i18n key parity, and SHA-256/semver update checks) plus a built-in `--self-test` mode.
+- **Tested:** 140 automated unit tests (covering BIOS encoding, fan curves, model-specific power limits, NVAPI/NVML/battery/Wi-Fi ABI layouts, dGPU `D0`/`D3cold` power state parsing, CPU Turbo/iGPU/shadow boost curves, metrics PNG rasterizer & CSV logging, Win-key lock & 1–3 key chord hooks, audio endpoint sorting, DDC/CI scaling, tray menu routing, OEM service & download/nested-zip/date-firmware/authenticode safety filters, diagnostics privacy, i18n key parity, and SHA-256/semver update checks) plus a built-in `--self-test` mode.
 
 ## Why
 

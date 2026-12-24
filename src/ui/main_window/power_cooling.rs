@@ -1,6 +1,16 @@
 use super::*;
 
 impl MainWindow {
+    fn dispatch_gpu_oc(&mut self, core: i32, mem: i32, ctx: &ComponentContext<Self>) {
+        self.gpu_oc_in_flight = true;
+        let arg = format!("{core},{mem}");
+        let done = ctx.completion();
+        std::thread::spawn(move || {
+            let res = privileged::run_action("gpu-oc", &arg, true);
+            let _ = done.complete(MainMsg::GpuOcDone(res));
+        });
+    }
+
     pub(super) fn handle_power_cooling(&mut self, msg: MainMsg, ctx: &ComponentContext<Self>) {
         match msg {
             MainMsg::ToggleLidAc(on) => {
@@ -324,7 +334,7 @@ impl MainWindow {
                 }
             }
             MainMsg::GpuMode(mode) => {
-                if self.gpu_switching {
+                if self.gpu_switching || self.gpu_power_pending {
                     return;
                 }
                 self.gpu_switching = true;
@@ -365,33 +375,60 @@ impl MainWindow {
                     crate::features::gpu_oc::MEM_MIN_MHZ,
                     crate::features::gpu_oc::MEM_MAX_MHZ,
                 );
+                self.error = None;
                 self.snap.gpu_oc.core_offset_mhz = c_mhz;
                 self.snap.gpu_oc.mem_offset_mhz = m_mhz;
-                let arg = format!("{c_mhz},{m_mhz}");
-                self.run_priv_async("gpu-oc", &arg, ctx);
+                if self.gpu_oc_in_flight {
+                    self.gpu_oc_queued = Some((c_mhz, m_mhz));
+                } else {
+                    self.gpu_oc_timer = Some(ctx.set_timeout(
+                        Duration::from_millis(250),
+                        MainMsg::FlushGpuOc,
+                    ));
+                }
+            }
+            MainMsg::FlushGpuOc => {
+                self.gpu_oc_timer = None;
+                if self.gpu_oc_in_flight {
+                    return;
+                }
+                let core = self.snap.gpu_oc.core_offset_mhz;
+                let mem = self.snap.gpu_oc.mem_offset_mhz;
+                self.dispatch_gpu_oc(core, mem, ctx);
+            }
+            MainMsg::GpuOcDone(res) => {
+                self.gpu_oc_in_flight = false;
+                if let Some((q_core, q_mem)) = self.gpu_oc_queued.take() {
+                    self.dispatch_gpu_oc(q_core, q_mem, ctx);
+                    return;
+                }
+                match res {
+                    Ok(()) => self.error = None,
+                    Err(e) => {
+                        crate::maintenance::logger::warn(&format!("GpuOcDone failed: {e}"));
+                        self.error = Some(t(&e));
+                        self.snap.gpu_oc = crate::features::gpu_oc::read_state();
+                    }
+                }
             }
             MainMsg::ToggleGpuOcBoot(on) => {
                 crate::features::gpu_oc::set_apply_on_boot(on);
                 self.snap.gpu_oc.apply_on_boot = on;
             }
             MainMsg::GpuPowerLimits { tgp, temp, cpu } => {
-                let tgp_c = tgp.clamp(
-                    crate::features::gpu_oc::TGP_MIN_W,
-                    crate::features::gpu_oc::TGP_MAX_W,
-                );
-                let temp_c = temp.clamp(
-                    crate::features::gpu_oc::TEMP_MIN_C,
-                    crate::features::gpu_oc::TEMP_MAX_C,
-                );
-                let cpu_c = cpu.clamp(
-                    crate::features::gpu_oc::CPU_MIN_W,
-                    crate::features::gpu_oc::CPU_MAX_W,
-                );
-                self.snap.gpu_oc.max_tgp_w = tgp_c;
-                self.snap.gpu_oc.max_temp_c = temp_c;
-                self.snap.gpu_oc.cpu_wattage_w = cpu_c;
-                let arg = format!("{tgp_c},{temp_c},{cpu_c}");
-                self.run_priv_async("gpu-power", &arg, ctx);
+                if self.gpu_power_pending || self.gpu_switching {
+                    return;
+                }
+                let Some(limits) = self.snap.gpu_oc.power_limits else {
+                    self.error = Some(t("Power limits could not be verified for this laptop."));
+                    return;
+                };
+                if let Err(e) = limits.validate(tgp, temp, cpu) {
+                    self.error = Some(e);
+                    return;
+                }
+                self.gpu_power_pending = true;
+                self.run_priv_async("gpu-power", &format!("{tgp},{temp},{cpu}"), ctx);
             }
             MainMsg::NvFpsLimit(fps) => {
                 self.snap.gpu_oc.fps_limit = fps;
@@ -1198,7 +1235,7 @@ impl MainWindow {
 
         // NVIDIA overclock — dimmed when unsupported or dGPU is off
         let oc = &self.snap.gpu_oc;
-        let oc_ok = oc.nvapi_supported && g.is_dgpu_active();
+        let oc_ok = oc.nvapi_supported && oc.dgpu_active;
         out.push(section_title(&t("NVIDIA overclock")));
         let core = oc.core_offset_mhz;
         let mem = oc.mem_offset_mhz;
@@ -1277,81 +1314,93 @@ impl MainWindow {
         ]);
         out.push(dimmed_card(oc_rows, oc_ok, c));
 
-        // Power & thermal limits — dimmed when unsupported or dGPU is off
-        let pwr_ok = oc.power_limits_supported && g.is_dgpu_active();
         out.push(section_title(&t("Power & thermal limits")));
-        let tgp = oc.max_tgp_w;
-        let temp = oc.max_temp_c;
-        let cpu = oc.cpu_wattage_w;
-        let tgp_str = format!("{tgp} W");
-        let temp_str = format!("{temp}°C");
-        let cpu_str = format!("{cpu} W");
-        let mut pwr_rows = Vec::new();
-        if !pwr_ok {
-            let reason = if !oc.power_limits_supported {
-                t("Not supported by this laptop's BIOS.")
-            } else {
-                t("Enable the discrete GPU to adjust power limits.")
+        if let Some(limits) = oc.power_limits {
+            use crate::features::gpu_oc::{CPU_MIN_W, TGP_MIN_W};
+            let range = |min: u32, max: u32| {
+                tf("Range {0} to {1} W (step 5 W).", &[&min.to_string(), &max.to_string()])
             };
-            pwr_rows.push(info_row(Some("\u{E946}"), &reason, None, None, c));
+            let pwr_ok = oc.dgpu_active && !self.gpu_switching && !self.gpu_power_pending;
+            let mut pwr_rows = Vec::new();
+            if !oc.dgpu_active {
+                let reason = t("Could not confirm that the discrete GPU is active.");
+                pwr_rows.push(info_row(Some("\u{E946}"), &reason, None, None, c));
+            }
+            let tgp = oc.max_tgp_w;
+            let temp = oc.max_temp_c;
+            let cpu = oc.cpu_wattage_w;
+            let tgp_str = format!("{tgp} W");
+            let temp_str = format!("{temp}°C");
+            let cpu_str = format!("{cpu} W");
+            pwr_rows.extend([
+                stepper_row(
+                    &t("Max GPU power (TGP)"),
+                    Some(&range(TGP_MIN_W, limits.tgp_max_w)),
+                    &tgp_str,
+                    pwr_ok && tgp > TGP_MIN_W,
+                    pwr_ok && tgp < limits.tgp_max_w,
+                    c,
+                    ctx.message(MainMsg::GpuPowerLimits {
+                        tgp: tgp.saturating_sub(5).max(TGP_MIN_W),
+                        temp,
+                        cpu,
+                    }),
+                    ctx.message(MainMsg::GpuPowerLimits {
+                        tgp: (tgp + 5).min(limits.tgp_max_w),
+                        temp,
+                        cpu,
+                    }),
+                ),
+                stepper_row(
+                    &t("GPU temperature limit"),
+                    Some(&t("Range 75 to 87°C.")),
+                    &temp_str,
+                    pwr_ok && temp > crate::features::gpu_oc::TEMP_MIN_C,
+                    pwr_ok && temp < crate::features::gpu_oc::TEMP_MAX_C,
+                    c,
+                    ctx.message(MainMsg::GpuPowerLimits {
+                        tgp,
+                        temp: temp.saturating_sub(1).max(crate::features::gpu_oc::TEMP_MIN_C),
+                        cpu,
+                    }),
+                    ctx.message(MainMsg::GpuPowerLimits {
+                        tgp,
+                        temp: (temp + 1).min(crate::features::gpu_oc::TEMP_MAX_C),
+                        cpu,
+                    }),
+                ),
+                stepper_row(
+                    &t("CPU power limit"),
+                    Some(&range(CPU_MIN_W, limits.cpu_max_w)),
+                    &cpu_str,
+                    pwr_ok && cpu > CPU_MIN_W,
+                    pwr_ok && cpu < limits.cpu_max_w,
+                    c,
+                    ctx.message(MainMsg::GpuPowerLimits {
+                        tgp,
+                        temp,
+                        cpu: cpu.saturating_sub(5).max(CPU_MIN_W),
+                    }),
+                    ctx.message(MainMsg::GpuPowerLimits {
+                        tgp,
+                        temp,
+                        cpu: (cpu + 5).min(limits.cpu_max_w),
+                    }),
+                ),
+            ]);
+            out.push(dimmed_card(pwr_rows, pwr_ok, c));
+        } else {
+            let reason = if !self.snap.app.elevated {
+                t("Administrator rights are needed to talk to the laptop BIOS.")
+            } else if !self.snap.cooling.custom_curve_supported {
+                t("Not supported by this laptop's BIOS.")
+            } else if g.runtime_state == Some(0) {
+                t("Enable the discrete GPU to adjust power limits.")
+            } else {
+                t("Power limits could not be verified for this laptop.")
+            };
+            out.push(grouped_card(vec![info_row(Some("\u{E946}"), &reason, None, None, c)]));
         }
-        pwr_rows.extend([
-            stepper_row(
-                &t("Max GPU power (TGP)"),
-                Some(&t("Range 60 to 115 W (step 5 W).")),
-                &tgp_str,
-                pwr_ok && tgp > crate::features::gpu_oc::TGP_MIN_W,
-                pwr_ok && tgp < crate::features::gpu_oc::TGP_MAX_W,
-                c,
-                ctx.message(MainMsg::GpuPowerLimits {
-                    tgp: tgp.saturating_sub(5).max(crate::features::gpu_oc::TGP_MIN_W),
-                    temp,
-                    cpu,
-                }),
-                ctx.message(MainMsg::GpuPowerLimits {
-                    tgp: (tgp + 5).min(crate::features::gpu_oc::TGP_MAX_W),
-                    temp,
-                    cpu,
-                }),
-            ),
-            stepper_row(
-                &t("GPU temperature limit"),
-                Some(&t("Range 75 to 87°C.")),
-                &temp_str,
-                pwr_ok && temp > crate::features::gpu_oc::TEMP_MIN_C,
-                pwr_ok && temp < crate::features::gpu_oc::TEMP_MAX_C,
-                c,
-                ctx.message(MainMsg::GpuPowerLimits {
-                    tgp,
-                    temp: temp.saturating_sub(1).max(crate::features::gpu_oc::TEMP_MIN_C),
-                    cpu,
-                }),
-                ctx.message(MainMsg::GpuPowerLimits {
-                    tgp,
-                    temp: (temp + 1).min(crate::features::gpu_oc::TEMP_MAX_C),
-                    cpu,
-                }),
-            ),
-            stepper_row(
-                &t("CPU power limit"),
-                Some(&t("Range 30 to 160 W (step 5 W).")),
-                &cpu_str,
-                pwr_ok && cpu > crate::features::gpu_oc::CPU_MIN_W,
-                pwr_ok && cpu < crate::features::gpu_oc::CPU_MAX_W,
-                c,
-                ctx.message(MainMsg::GpuPowerLimits {
-                    tgp,
-                    temp,
-                    cpu: cpu.saturating_sub(5).max(crate::features::gpu_oc::CPU_MIN_W),
-                }),
-                ctx.message(MainMsg::GpuPowerLimits {
-                    tgp,
-                    temp,
-                    cpu: (cpu + 5).min(crate::features::gpu_oc::CPU_MAX_W),
-                }),
-            ),
-        ]);
-        out.push(dimmed_card(pwr_rows, pwr_ok, c));
 
         // NVIDIA driver settings (Global FPS limit + Power management mode)
         out.push(section_title(&t("NVIDIA driver settings")));
