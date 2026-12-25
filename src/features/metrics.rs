@@ -1,5 +1,8 @@
 use crate::hardware::sensors::{self, SensorSnapshot};
-use crate::native::{registry::{self, H_SUPER_KEY}, win32, wmi};
+use crate::native::{
+    registry::{self, H_SUPER_KEY},
+    win32, wmi,
+};
 use chrono::{DateTime, Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -34,6 +37,8 @@ pub struct MetricSample {
     pub gpu_clock_mhz: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_load_pct: Option<f32>,
+    #[serde(default)]
+    pub dgpu_sleeping: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fan1_rpm: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,7 +153,8 @@ pub fn normalize_csv_flush(secs: u32) -> u32 {
 
 fn store() -> &'static (Mutex<MetricsStore>, Condvar) {
     STORE.get_or_init(|| {
-        let legacy_csv = registry::read_hkcu_flag(H_SUPER_KEY, "App.MetricsCsvLog").unwrap_or(false);
+        let legacy_csv =
+            registry::read_hkcu_flag(H_SUPER_KEY, "App.MetricsCsvLog").unwrap_or(false);
         let flush_secs = registry::read_hkcu_dword(H_SUPER_KEY, "App.MetricsCsvFlushSecs")
             .map(normalize_csv_flush)
             .unwrap_or(if legacy_csv { 60 } else { 0 });
@@ -158,8 +164,7 @@ fn store() -> &'static (Mutex<MetricsStore>, Condvar) {
                 generation: 0,
                 interval_gen: 0,
                 interval_secs: normalize_interval(
-                    registry::read_hkcu_dword(H_SUPER_KEY, "App.MetricsIntervalSecs")
-                        .unwrap_or(5),
+                    registry::read_hkcu_dword(H_SUPER_KEY, "App.MetricsIntervalSecs").unwrap_or(5),
                 ),
                 csv_flush_secs: flush_secs,
                 hwinfo_export: registry::read_hkcu_flag(H_SUPER_KEY, "App.HwinfoExport")
@@ -227,7 +232,8 @@ fn append_csv_batch_in(dir: &Path, items: &[MetricSample]) {
     while idx < items.len() {
         let day = date_for_ts(items[idx].ts);
         let path = dir.join(format!("session_{day}.csv"));
-        let write_header = !path.exists() || fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true);
+        let write_header =
+            !path.exists() || fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true);
         if let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) {
             let mut w = BufWriter::new(file);
             if write_header {
@@ -248,7 +254,7 @@ fn append_csv_batch_in(dir: &Path, items: &[MetricSample]) {
                     fmt_opt(s.fan1_rpm, 0),
                     fmt_opt(s.fan2_rpm, 0),
                     fmt_opt(s.battery_pct, 0),
-                    fmt_opt(s.battery_watts_mag, 2),
+                    fmt_opt(s.battery_watts_signed, 2),
                     fmt_opt(s.battery_temp_c, 1),
                     fmt_opt(s.charger_watts, 0),
                     fmt_opt(s.ram_used_gb, 2),
@@ -298,7 +304,7 @@ fn sample_from_sensors(
         cpu_load_pct: s.cpu_load_pct.map(f32::from),
         cpu_clock_ghz,
         gpu_temp_c: if dgpu_sleeping {
-            Some(0.0)
+            None
         } else {
             s.gpu_temp_c.map(|v| v as f32)
         },
@@ -317,6 +323,7 @@ fn sample_from_sensors(
         } else {
             s.gpu_util_pct.map(f32::from)
         },
+        dgpu_sleeping,
         fan1_rpm: s.fan1_rpm.map(f32::from),
         fan2_rpm: s.fan2_rpm.map(f32::from),
         battery_pct: pwr.percent.map(f32::from),
@@ -588,7 +595,12 @@ pub fn build_rolling_window(samples: &[MetricSample], max_bars: usize) -> ChartW
 }
 
 /// Computes clean `[y_min, y_max]` and 4 evenly-spaced Y-axis tick values (top to bottom).
-pub fn nice_y_bounds(min_v: f32, max_v: f32, min_span: f32, fixed_0_100: bool) -> (f32, f32, [f32; 4]) {
+pub fn nice_y_bounds(
+    min_v: f32,
+    max_v: f32,
+    min_span: f32,
+    fixed_0_100: bool,
+) -> (f32, f32, [f32; 4]) {
     if fixed_0_100 {
         return (0.0, 100.0, [100.0, 67.0, 33.0, 0.0]);
     }
@@ -632,17 +644,39 @@ pub fn nice_y_bounds(min_v: f32, max_v: f32, min_span: f32, fixed_0_100: bool) -
     (y_min, y_max, [y_max, y_min + s * 2.0, y_min + s, y_min])
 }
 
-fn hover_val_and_slot(vals: &[Option<f32>], col: usize) -> Option<(f32, usize)> {
+/// Maximum column delta (`ri - li`) across which chart lines and hover interpolation bridge a
+/// brief transient sensor gap (up to 2 missing buckets); wider gaps and confirmed sleep intervals
+/// stay visually and interactively open.
+pub const CHART_MAX_BRIDGE_COLS: usize = 3;
+
+pub(crate) fn can_bridge_cols(c1: usize, c2: usize, sleep_cols: &[bool]) -> bool {
+    if c2 <= c1 || c2.saturating_sub(c1) > CHART_MAX_BRIDGE_COLS {
+        return false;
+    }
+    if sleep_cols.is_empty() {
+        return true;
+    }
+    !((c1 + 1)..c2).any(|col| sleep_cols.get(col).copied().unwrap_or(false))
+}
+
+fn hover_val_and_slot_with_sleep(
+    vals: &[Option<f32>],
+    sleep_cols: &[bool],
+    col: usize,
+) -> Option<(f32, usize)> {
     if col >= vals.len() {
         return None;
     }
     if let Some(v) = vals[col] {
         return Some((v, col));
     }
+    if sleep_cols.get(col).copied().unwrap_or(false) {
+        return None;
+    }
     let left = (0..col).rev().find_map(|i| vals[i].map(|v| (i, v)));
     let right = ((col + 1)..vals.len()).find_map(|i| vals[i].map(|v| (i, v)));
     match (left, right) {
-        (Some((li, lv)), Some((ri, rv))) => {
+        (Some((li, lv)), Some((ri, rv))) if can_bridge_cols(li, ri, sleep_cols) => {
             let t = (col - li) as f32 / (ri - li) as f32;
             let val = lv + (rv - lv) * t;
             let nearest = if col - li <= ri - col { li } else { ri };
@@ -650,6 +684,10 @@ fn hover_val_and_slot(vals: &[Option<f32>], col: usize) -> Option<(f32, usize)> 
         }
         _ => None,
     }
+}
+
+fn hover_val_and_slot(vals: &[Option<f32>], col: usize) -> Option<(f32, usize)> {
+    hover_val_and_slot_with_sleep(vals, &[], col)
 }
 
 /// Interpolates the metric value at `col` cleanly between neighboring populated buckets,
@@ -677,7 +715,17 @@ pub fn hover_point_for_labels<'a>(
     vals: &[Option<f32>],
     col: usize,
 ) -> Option<(f32, &'a str)> {
-    let (val, slot) = hover_val_and_slot(vals, col)?;
+    hover_point_for_labels_with_sleep(labels, vals, &[], col)
+}
+
+/// Same as [`hover_point_for_labels`] while refusing to bridge across confirmed sleep columns.
+pub fn hover_point_for_labels_with_sleep<'a>(
+    labels: &'a [String],
+    vals: &[Option<f32>],
+    sleep_cols: &[bool],
+    col: usize,
+) -> Option<(f32, &'a str)> {
+    let (val, slot) = hover_val_and_slot_with_sleep(vals, sleep_cols, col)?;
     let ts_lbl = labels.get(slot).map(String::as_str).unwrap_or("");
     Some((val, ts_lbl))
 }
@@ -906,6 +954,7 @@ pub fn render_chart_png(
     scale: f32,
     dark: bool,
     vals: &[Option<f32>],
+    sleep_cols: &[bool],
     y_min: f32,
     y_max: f32,
     rgb: (u8, u8, u8),
@@ -945,6 +994,50 @@ pub fn render_chart_png(
     if n == 0 {
         return encode_rgba_png(w, h, &rgba);
     }
+
+    // Draw subtle sleep-state (D3cold) zones and muted dashed baseline for sleeping columns
+    if !sleep_cols.is_empty() {
+        let (sr, sg, sb) = if dark {
+            (148u8, 163u8, 184u8)
+        } else {
+            (100u8, 116u8, 139u8)
+        };
+        let tint_a = if dark { 18u8 } else { 14u8 };
+        let dash_a = if dark { 145u8 } else { 125u8 };
+        let band_top = (base_y - plot_h * 0.16).max(pad_y).floor() as i32;
+        let band_bot = base_y.ceil().min(f64::from(h - 1)) as i32;
+        let dash_y0 = (base_y - 1.5 * sc).round().max(pad_y) as i32;
+        let dash_th = (1.5 * sc).round().max(1.0) as i32;
+        let dash_period = (5.0 * sc).round().max(3.0) as usize;
+        for (col, val) in vals.iter().enumerate() {
+            if val.is_none() && sleep_cols.get(col).copied().unwrap_or(false) {
+                let x0 = ((col as f64 / n as f64) * f64::from(w)).floor() as usize;
+                let x1 = (((col + 1) as f64 / n as f64) * f64::from(w))
+                    .ceil()
+                    .min(f64::from(w)) as usize;
+                for py in band_top..=band_bot {
+                    if py >= 0 && py < h as i32 {
+                        let row = (py as usize) * (w as usize) * 4;
+                        for px in x0..x1 {
+                            blend_pixel(&mut rgba, row + px * 4, sr, sg, sb, tint_a);
+                        }
+                    }
+                }
+                for dy in 0..dash_th {
+                    let py = dash_y0 + dy;
+                    if py >= 0 && py < h as i32 {
+                        let row = (py as usize) * (w as usize) * 4;
+                        for px in x0..x1 {
+                            if (px / dash_period).is_multiple_of(2) {
+                                blend_pixel(&mut rgba, row + px * 4, sr, sg, sb, dash_a);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let span = f64::from((y_max - y_min).max(0.01));
     let vertices: Vec<(usize, f64, f64)> = vals
         .iter()
@@ -982,14 +1075,14 @@ pub fn render_chart_png(
         }
     };
 
-    // Connect points across brief transient sensor gaps (up to 2 missing buckets); leave long true gaps open.
-    const MAX_BRIDGE_COLS: usize = 3;
+    // Connect points across brief transient sensor gaps (up to 2 missing buckets),
+    // never bridging across confirmed dGPU sleep columns or wider true gaps.
     let top_alpha = if dark { 68.0 } else { 52.0 };
     let y_bot = base_y.ceil().min(f64::from(h - 1)) as i32;
     for pair in vertices.windows(2) {
         let (c1, x1, y1) = pair[0];
         let (c2, x2, y2) = pair[1];
-        if c2.saturating_sub(c1) > MAX_BRIDGE_COLS {
+        if !can_bridge_cols(c1, c2, sleep_cols) {
             continue;
         }
         let dx = (x2 - x1).max(0.001);
@@ -1019,7 +1112,7 @@ pub fn render_chart_png(
     for pair in vertices.windows(2) {
         let (c1, x1, y1) = pair[0];
         let (c2, x2, y2) = pair[1];
-        if c2.saturating_sub(c1) > MAX_BRIDGE_COLS {
+        if !can_bridge_cols(c1, c2, sleep_cols) {
             continue;
         }
         let vx = x2 - x1;
@@ -1051,9 +1144,9 @@ pub fn render_chart_png(
     }
 
     for (i, &(col, cx, cy)) in vertices.iter().enumerate() {
-        let linked_left = i > 0 && col.saturating_sub(vertices[i - 1].0) <= MAX_BRIDGE_COLS;
+        let linked_left = i > 0 && can_bridge_cols(vertices[i - 1].0, col, sleep_cols);
         let linked_right =
-            i + 1 < vertices.len() && vertices[i + 1].0.saturating_sub(col) <= MAX_BRIDGE_COLS;
+            i + 1 < vertices.len() && can_bridge_cols(col, vertices[i + 1].0, sleep_cols);
         if !linked_left && !linked_right {
             draw_dot(&mut rgba, cx, cy, 2.8 * sc);
         }
@@ -1084,11 +1177,7 @@ fn export_hwinfo(sensors: &SensorSnapshot, battery_watts: Option<f64>) {
         sensors.battery_temp_c.map(f64::from),
     );
     if sensors.dgpu_power_state != "sleeping" {
-        write_hwinfo_sensor(
-            "Temp2",
-            "dGPU (H-Super)",
-            sensors.gpu_temp_c.map(f64::from),
-        );
+        write_hwinfo_sensor("Temp2", "dGPU (H-Super)", sensors.gpu_temp_c.map(f64::from));
         write_hwinfo_sensor(
             "Power1",
             "dGPU Watts (H-Super)",
@@ -1201,28 +1290,129 @@ mod tests {
         let y_hover = val_to_y(hv, 40.0, 70.0, 100.0);
         let y_mid_seg = 0.5 * (geom.segments[0].y1 + geom.segments[0].y2);
         assert!((y_hover - y_mid_seg).abs() < 0.01);
+
+        // Wide unbridged gaps (> CHART_MAX_BRIDGE_COLS) must NOT invent phantom hover points
+        let wide_vals = vec![Some(60.0), None, None, None, Some(62.0)];
+        let wide_labels: Vec<String> = (0..5).map(|i| format!("18:12:3{i}")).collect();
+        assert!(hover_point_for_labels(&wide_labels, &wide_vals, 2).is_none());
+        assert_eq!(
+            hover_point_for_labels(&wide_labels, &wide_vals, 0),
+            Some((60.0, "18:12:30"))
+        );
+
+        // Short confirmed sleep (60 °C -> sleep -> 65 °C) must NOT bridge across sleep columns
+        let sleep_vals = vec![Some(60.0), None, Some(65.0)];
+        let sleep_mask = vec![false, true, false];
+        let no_sleep_mask = vec![false, false, false];
+        assert!(!can_bridge_cols(0, 2, &sleep_mask));
+        assert!(can_bridge_cols(0, 2, &no_sleep_mask));
+        assert!(hover_val_and_slot_with_sleep(&sleep_vals, &sleep_mask, 1).is_none());
+        let png_with_sleep = render_chart_png(
+            120,
+            60,
+            1.0,
+            true,
+            &sleep_vals,
+            &sleep_mask,
+            50.0,
+            70.0,
+            (255, 120, 90),
+        );
+        let png_bridged = render_chart_png(
+            120,
+            60,
+            1.0,
+            true,
+            &sleep_vals,
+            &no_sleep_mask,
+            50.0,
+            70.0,
+            (255, 120, 90),
+        );
+        assert_ne!(png_with_sleep, png_bridged);
     }
 
     #[test]
     fn renders_valid_rgba_png_with_ihdr_and_iend() {
         let vals = vec![Some(40.0), Some(60.0), Some(55.0), Some(70.0)];
-        let png = render_chart_png(200, 90, 1.0, true, &vals, 30.0, 80.0, (0x29, 0xC7, 0xE8));
-        assert_eq!(&png[0..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        let png = render_chart_png(
+            200,
+            90,
+            1.0,
+            true,
+            &vals,
+            &[],
+            30.0,
+            80.0,
+            (0x29, 0xC7, 0xE8),
+        );
+        assert_eq!(
+            &png[0..8],
+            &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+        );
         assert_eq!(&png[12..16], b"IHDR");
-        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 200);
+        assert_eq!(
+            u32::from_be_bytes([png[16], png[17], png[18], png[19]]),
+            200
+        );
         assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), 90);
         assert!(png.ends_with(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]));
 
-        // Empty and single-point edge cases still emit valid PNG frames
-        let empty_png = render_chart_png(120, 60, 1.0, false, &[None, None], 0.0, 100.0, (255, 0, 0));
-        assert_eq!(&empty_png[0..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-        let solo_png = render_chart_png(120, 60, 1.5, true, &[None, Some(50.0)], 0.0, 100.0, (0, 255, 0));
-        assert_eq!(&solo_png[0..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        // Empty, sleep-only, and single-point edge cases still emit valid PNG frames
+        let empty_png = render_chart_png(
+            120,
+            60,
+            1.0,
+            false,
+            &[None, None],
+            &[],
+            0.0,
+            100.0,
+            (255, 0, 0),
+        );
+        assert_eq!(
+            &empty_png[0..8],
+            &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+        );
+        let sleep_png = render_chart_png(
+            120,
+            60,
+            1.0,
+            true,
+            &[None, None, Some(55.0), None],
+            &[true, true, false, true],
+            40.0,
+            70.0,
+            (0xFF, 0x78, 0x5A),
+        );
+        assert_eq!(
+            &sleep_png[0..8],
+            &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+        );
+        assert_ne!(sleep_png, empty_png);
+        let solo_png = render_chart_png(
+            120,
+            60,
+            1.5,
+            true,
+            &[None, Some(50.0)],
+            &[],
+            0.0,
+            100.0,
+            (0, 255, 0),
+        );
+        assert_eq!(
+            &solo_png[0..8],
+            &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+        );
     }
 
     #[test]
     fn computes_nice_y_bounds_intervals_and_iter_stats() {
-        assert_eq!(nice_y_bounds(0.0, 0.0, 100.0, true), (0.0, 100.0, [100.0, 67.0, 33.0, 0.0]));
+        assert_eq!(
+            nice_y_bounds(0.0, 0.0, 100.0, true),
+            (0.0, 100.0, [100.0, 67.0, 33.0, 0.0])
+        );
         let (ymin, ymax, ticks) = nice_y_bounds(42.0, 42.0, 20.0, false);
         assert!(ymin < ymax);
         assert_eq!(ticks[0], ymax);
@@ -1234,7 +1424,8 @@ mod tests {
         assert_eq!(normalize_csv_flush(42), 0);
 
         assert!(iter_series_stats([None, None].into_iter()).is_none());
-        let (mn, avg, cur, mx) = iter_series_stats([None, Some(10.0), Some(30.0)].into_iter()).unwrap();
+        let (mn, avg, cur, mx) =
+            iter_series_stats([None, Some(10.0), Some(30.0)].into_iter()).unwrap();
         assert_eq!((mn, avg, cur, mx), (10.0, 20.0, 30.0, 30.0));
     }
 
@@ -1247,12 +1438,16 @@ mod tests {
             time_label: "12:00:00".into(),
             cpu_temp_c: Some(55.5),
             battery_pct: Some(80.0),
+            battery_watts_mag: Some(18.25),
+            battery_watts_signed: Some(-18.25),
             ..Default::default()
         };
         let s2 = MetricSample {
             ts: 1_700_000_010,
             time_label: "12:00:10".into(),
             cpu_temp_c: Some(57.0),
+            battery_watts_mag: Some(42.5),
+            battery_watts_signed: Some(42.5),
             ..Default::default()
         };
         append_csv_batch_in(&dir, std::slice::from_ref(&s1));
@@ -1265,12 +1460,14 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines[0].starts_with("timestamp,cpu_temp_c,"));
         assert!(lines[1].contains("12:00:00,55.5,"));
+        assert!(lines[1].contains(",-18.25,"));
         assert!(lines[2].contains("12:00:10,57.0,"));
+        assert!(lines[2].contains(",42.50,"));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn sets_all_sleeping_dgpu_metrics_to_zero_consistently() {
+    fn excludes_sleeping_dgpu_temp_from_stats_while_zeroing_activity() {
         let mut s = SensorSnapshot {
             dgpu_power_state: "sleeping".into(),
             gpu_temp_c: Some(50),
@@ -1286,16 +1483,22 @@ mod tests {
             seconds_left: None,
         };
         let sleepy = sample_from_sensors(Local::now(), &s, &pwr, None, None, None);
-        assert_eq!(sleepy.gpu_temp_c, Some(0.0));
+        assert!(sleepy.dgpu_sleeping);
+        assert_eq!(sleepy.gpu_temp_c, None);
         assert_eq!(sleepy.gpu_load_pct, Some(0.0));
         assert_eq!(sleepy.gpu_power_w, Some(0.0));
         assert_eq!(sleepy.gpu_clock_mhz, Some(0.0));
 
         s.dgpu_power_state = "active".into();
         let active = sample_from_sensors(Local::now(), &s, &pwr, None, None, None);
+        assert!(!active.dgpu_sleeping);
         assert_eq!(active.gpu_temp_c, Some(50.0));
         assert_eq!(active.gpu_load_pct, Some(40.0));
         assert_eq!(active.gpu_power_w, Some(15.0));
         assert_eq!(active.gpu_clock_mhz, Some(1200.0));
+
+        let temp_stats =
+            iter_series_stats([sleepy.gpu_temp_c, active.gpu_temp_c].into_iter()).unwrap();
+        assert_eq!(temp_stats, (50.0, 50.0, 50.0, 50.0));
     }
 }

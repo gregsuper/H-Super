@@ -2,6 +2,51 @@
 
 All notable changes to **H-Super** will be documented in this file.
 
+## [Unreleased]
+
+## [1.2.2] - 2026-12-25
+
+### Installation and recovery
+- Updates verify the staged executable before replacing the installed file. A copy or replacement failure leaves the installed executable intact.
+- The uninstall wizard waits for the tray to restore application profiles. Uninstall also restores saved Turbo settings and brightness, keeps driver backups and logs, and reports incomplete OEM recovery.
+- Updates remember the selected PC Manager compatibility mode. Setup reports errors in autostart, OEM changes and scheduled cleanup.
+- Import checks setting types before writing and preserves a one-time full charge. Keyboard backlight changes retry after a transient failure.
+- Driver checks flag malformed catalog rows and distinguish device models with matching versions. GPU switching through UAC now reports the actual restart requirement.
+- H-Super compares the complete installed version for identified HONOR components, including NVIDIA graphics, Intel WLAN and the HonorCamera extension. The Drivers page separates confirmed updates, packages requiring manual verification and installed versions that match or exceed the catalog.
+
+### Changed
+- **Setup, OEM snapshots & settings backup predictability**:
+  - Deferred initial startup defaults and Win32 bridge initialization until after the Setup/Update wizard confirms, preserving existing `Start with Windows` and compatibility mode choices during updates while keeping **Disable PC Manager and OEM OSD services** enabled by default on fresh installs.
+  - Snapshots of disabled OEM services (including original running state, skipping services whose `Start` value cannot be read rather than guessing `Auto`), scheduled tasks (`Setup.DisabledOemTasks`), and `Run` registry entries (`Setup.DisabledOemRun`, preserving `String` vs `ExpandString` types) are captured (with exit-code verification), persisted, and verified *before* modifying the system, merged non-destructively across updates and reinstalls (always prioritizing earliest un-restored `HSuperRollback` entries) without clearing service recovery rules, and restored automatically on uninstall (retaining any un-restored entries in a separate `HKCU\Software\HSuperRollback` key before deleting app settings, and never auto-starting previously stopped Manual services).
+  - Switched settings backup/restore (`backup.rs`) to an explicit allow-list of portable user preferences (never exporting hardware probes, setup snapshots, or transient automation states) with out-of-range/per-key error reporting on import, and fixed `export_hkcu_json` `ERROR_MORE_DATA` handling for registry strings larger than 4 KB.
+- **Documentation accuracy**:
+  - Clarified **Windows 11 (x64)** + **Windows App Runtime 2.x** (`>= 2.6.4`) runtime requirements, HONOR vs HUAWEI verification scope and Drivers behavior, `0x04 0x0E/0x0F` / `0x02 0x19` / `0x03 0x17` ACPI-WMI references, `~3.3 MB` binary size, and OEM restore details across `README.md`, `docs/GUIDE.md`, `docs/ARCHITECTURE.md`, and `docs/HARDWARE.md`.
+
+### Fixed
+- **Reversible App Auto-Profiles & Alt+Tab stability**:
+  - App profiles wait two seconds before restoring settings on focus loss. Profile changes and restores run in sequence so a late restore cannot overwrite the next profile. Only failed fields retry on refocus. When switching between profiles, H-Super restores the settings the new profile no longer controls and keeps the original values until restoration succeeds.
+  - Profile refresh rates are temporary. A manual selection takes precedence for the current app, and the app's rate takes precedence over automatic AC/battery switching. Failed restores retry on the next maintenance tick.
+- **Separate AC/DC CPU Turbo & conflict-free App Profiles / Battery Auto-Saver**:
+  - `set_turbo_mode` now applies only to the currently active power source (AC or DC) instead of overwriting both, and `read_turbo_raw()` requires all four AC/DC `PERFBOOSTMODE`/`PROCFREQMAX` values instead of substituting `0` on read errors.
+  - App profiles and Battery Auto-Saver share separate AC and battery Turbo settings for each Windows power scheme. All four values are read against the same GUID. H-Super preserves unreadable snapshots, rolls back partial writes and retries on the same scheme or after a switch. Migration from 1.2.1 preserves existing nonzero frequency limits.
+  - Auto-Saver applies immediately when enabled on battery. It preserves manual brightness changes, retries failed restores and never raises a low brightness level when dimming.
+- **Keyboard backlight schedule & sleep resume**:
+  - Manual backlight changes (UI, `Fn+Space`, and legacy fallback paths) now explicitly pause the active schedule slot (including overnight windows crossing midnight) until the next schedule boundary, while automatic changes (schedule ticks, screen lock `Win+L`, low battery, and sleep resume) never pause the schedule.
+  - Backlight schedule ticks stay suppressed while `Win+L` lock or low-battery shutdown is active, overlapping restrictions share a single pre-suppression baseline (`Light.BeforeSuppression`), disabling either option while active lifts suppression immediately, startup queries the real Windows session lock state via `WTSQuerySessionInformationW(WTSSessionInfoEx)` and clears stale `Light.LockActive` flags only when the session is confirmed unlocked (failing closed for `Locked`/`Unknown` without disturbing low-battery suppression), and lifting the last restriction recomputes the active schedule slot (respecting manual pause).
+  - Waking from sleep also reconciles `"Charge to 100% once"` / `Charge.Chosen`.
+  - Fixed a tray menu bug where toggling **Native white** read `"Color.NativeWhite"` instead of `"Display.NativeWhite"`.
+- **Unified `"Charge to 100% once"` state machine**:
+  - Consolidated startup, sleep resume, AC/DC unplug, and 100%-reached handling into one state machine so `"Charge to 100% once"` reliably restores the chosen preset without getting stuck or resetting early.
+- **GPU MUX safety, fail-closed display verification & NVML recovery**:
+  - Serialized MUX transitions under `MUX_LOCK` and added fail-closed active NVIDIA display detection (`VEN_10DE` across all active `QueryDisplayConfig` paths; if display or adapter verification fails, unplugging is blocked instead of proceeding blindly).
+  - Distinguished `Some(0)`, `Some(1)`, and unknown (`None`) BIOS/runtime GPU states instead of assuming Hybrid or active dGPU (including rejecting `(None, Unknown)` in `is_dgpu_confirmed_active()`), and unified runtime GPU switch handling across manual modes (`Hybrid` / `Integrated` / `Smart`) and automatic AC/DC switching so immediate command refusals, timeouts, and missing replies always invalidate cache, re-check runtime state, resume NVML when the dGPU remains active, and avoid saving unconfirmed `Gpu.Mode` values.
+- **Driver catalog partial failures, strict status & component matching**:
+  - Validated `catalogList` / `detailList` payloads, tracked `checked_categories` and `failed_categories`, and marked stale cached results after failed retries so **"Everything is up to date"** only appears after a verified complete check (otherwise showing **"Update check incomplete"** and warning banners).
+  - Separated Wi-Fi/WLAN (excluding Bluetooth class/devices), Ethernet/LAN, Audio, Bluetooth/BT, Graphics (Intel/NVIDIA/AMD), and vendor checks so unrelated devices never hide updates.
+- **Metrics dGPU sleep visualization & CSV battery sign**:
+  - Excluded sleeping (`D3cold`) dGPU temperature samples from `Min / Avg / Max` session statistics while keeping activity metrics at `0`, added a **Sleeping** header status, subtle muted dashed `D3cold` sleep zones on the dGPU temperature chart, `Sleeping` hover tooltips, and aligned line/hover gap handling (never bridging across sleep intervals or wide sensor gaps), and preserved charge/discharge sign (`battery_watts_signed`) in CSV exports.
+- Expanded the automated test suite from 140 to **194** tests. Coverage includes Turbo snapshots, power scheme changes, delayed profile restores, manual refresh choices, brightness recovery after WMI errors, registry and backup handling, failed updates, uninstall recovery, driver matching, GPU switching, keyboard lighting, metrics and translation parity.
+
 ## [1.2.1] - 2026-12-25
 
 ### Fixed

@@ -13,6 +13,72 @@ use hardware::privileged;
 use maintenance::{installer, logger};
 use native::{hardening, win32};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliAction {
+    Install {
+        start: bool,
+        recommended: bool,
+        disable_oem: Option<bool>,
+        raw_opts: String,
+    },
+    Uninstall {
+        keep_settings: bool,
+        reset_charge: bool,
+        raw_opts: String,
+    },
+    Set {
+        name: String,
+        value: String,
+    },
+    SelfTest,
+    RunApp {
+        start_in_tray: bool,
+        no_elevate: bool,
+    },
+}
+
+fn parse_cli_args(args: &[String]) -> CliAction {
+    if let Some(first) = args.first() {
+        if first == "--install" {
+            let raw_opts = args.get(1).cloned().unwrap_or_else(|| "1,1".to_string());
+            let mut parts = raw_opts.split(',');
+            let start = parts.next().unwrap_or("1") == "1";
+            let recommended = parts.next().unwrap_or("1") == "1";
+            let disable_oem = parts.next().map(|v| v == "1");
+            return CliAction::Install {
+                start,
+                recommended,
+                disable_oem,
+                raw_opts,
+            };
+        }
+        if first == "--uninstall" {
+            let raw_opts = args.get(1).cloned().unwrap_or_else(|| "0,0".to_string());
+            let mut parts = raw_opts.split(',');
+            let keep_settings = parts.next().unwrap_or("0") == "1";
+            let reset_charge = parts.next().unwrap_or("0") == "1";
+            return CliAction::Uninstall {
+                keep_settings,
+                reset_charge,
+                raw_opts,
+            };
+        }
+        if let Some(name) = first.strip_prefix("--set-") {
+            return CliAction::Set {
+                name: name.to_string(),
+                value: args.get(1).cloned().unwrap_or_default(),
+            };
+        }
+        if first == "--self-test" {
+            return CliAction::SelfTest;
+        }
+    }
+    CliAction::RunApp {
+        start_in_tray: args.iter().any(|a| a == "--tray"),
+        no_elevate: args.iter().any(|a| a == "--no-elevate"),
+    }
+}
+
 fn main() {
     let elevated = win32::is_elevated();
     let _ = hardening::apply(elevated);
@@ -34,18 +100,24 @@ fn main() {
         logger::error(&format!("PANIC at {loc}: {payload}"));
     }));
 
-    if let Some(first) = args.first() {
-        if first == "--install" {
-            let opts = args.get(1).map(String::as_str).unwrap_or("1,1");
-            let mut parts = opts.split(',');
-            let start = parts.next().unwrap_or("1") == "1";
-            let rec = parts.next().unwrap_or("1") == "1";
-            let disable_oem = match parts.next() {
-                Some(v) => v == "1",
-                None => crate::features::pc_manager_compat::read_mode() == "full",
-            };
+    if args.first().is_some_and(|s| s == "--uninstall-ui") {
+        if win32::acquire_single_instance("Local\\HSuperSetupInstance") {
+            reactor::run_uninstall_ui();
+        }
+        return;
+    }
+
+    let (start_in_tray, no_elevate) = match parse_cli_args(&args) {
+        CliAction::Install {
+            start,
+            recommended,
+            disable_oem,
+            raw_opts,
+        } => {
+            let disable_oem = disable_oem
+                .unwrap_or_else(|| crate::features::pc_manager_compat::read_mode() == "full");
             if !win32::is_elevated() {
-                match win32::run_elevated_self(&format!("--install {opts}")) {
+                match win32::run_elevated_self(&format!("--install {raw_opts}")) {
                     Ok(code) => std::process::exit(code as i32),
                     Err(e) => {
                         eprintln!("Error: {e}");
@@ -53,21 +125,22 @@ fn main() {
                     }
                 }
             }
-            match installer::install_local(start, rec, disable_oem) {
+            match installer::install_local(start, recommended, disable_oem) {
                 Ok(()) => std::process::exit(0),
                 Err(e) => {
+                    installer::install_log(&format!("Install error: {e}"));
                     eprintln!("Install error: {e}");
                     std::process::exit(1);
                 }
             }
         }
-        if first == "--uninstall" {
-            let opts = args.get(1).map(String::as_str).unwrap_or("0,0");
-            let mut parts = opts.split(',');
-            let keep = parts.next().unwrap_or("0") == "1";
-            let reset = parts.next().unwrap_or("0") == "1";
+        CliAction::Uninstall {
+            keep_settings,
+            reset_charge,
+            raw_opts,
+        } => {
             if !win32::is_elevated() {
-                match win32::run_elevated_self(&format!("--uninstall {opts}")) {
+                match win32::run_elevated_self(&format!("--uninstall {raw_opts}")) {
                     Ok(code) => std::process::exit(code as i32),
                     Err(e) => {
                         eprintln!("Error: {e}");
@@ -75,38 +148,44 @@ fn main() {
                     }
                 }
             }
-            match installer::uninstall_local(keep, reset) {
+            match installer::uninstall_local(keep_settings, reset_charge) {
                 Ok(()) => std::process::exit(0),
                 Err(e) => {
+                    installer::install_log(&format!("Uninstall error: {e}"));
                     eprintln!("Uninstall error: {e}");
                     std::process::exit(1);
                 }
             }
         }
-        if let Some(name) = first.strip_prefix("--set-") {
-            let value = args.get(1).map(String::as_str).unwrap_or("");
-            match privileged::run_local(name, value) {
-                Ok(()) => std::process::exit(0),
-                Err(err) => {
-                    eprintln!("Error: {err}");
-                    std::process::exit(1);
-                }
+        CliAction::Set { name, value } if name == "gpu-mode-result" => {
+            let code = match crate::features::gpu_mux::apply_mode(&value) {
+                Ok(true) => privileged::GPU_REBOOT_REQUIRED,
+                Ok(false) => 0,
+                Err(_) => 1,
+            };
+            std::process::exit(code as i32);
+        }
+        CliAction::Set { name, value } => match privileged::run_local(&name, &value) {
+            Ok(()) => std::process::exit(0),
+            Err(err) => {
+                eprintln!("Error: {err}");
+                std::process::exit(1);
             }
-        }
-        if first == "--self-test" {
-            std::process::exit(maintenance::self_test::run());
-        }
-    }
+        },
+        CliAction::SelfTest => std::process::exit(maintenance::self_test::run()),
+        CliAction::RunApp {
+            start_in_tray,
+            no_elevate,
+        } => (start_in_tray, no_elevate),
+    };
 
-    let start_in_tray = args.iter().any(|a| a == "--tray");
     if installer::is_installed_copy() {
-        let _ = std::fs::remove_file(installer::install_dir().join("HSuper.exe.old"));
         if !start_in_tray && win32::is_single_instance_running("Local\\HSuperSingleInstance") {
             logger::info("Another installed instance is already running; focusing existing window");
             win32::signal_show_event("Local\\HSuperShow");
             std::process::exit(0);
         }
-        if !elevated && !start_in_tray && !args.iter().any(|a| a == "--no-elevate") {
+        if !elevated && !start_in_tray && !no_elevate {
             let joined = args.join(" ");
             if win32::spawn_elevated_self(&joined) {
                 std::process::exit(0);
@@ -136,4 +215,92 @@ fn main() {
     }
 
     reactor::run(start_in_tray);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vec_s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_cli_install_uninstall_set_and_app_flags() {
+        assert_eq!(
+            parse_cli_args(&vec_s(&["--install", "1,0,1"])),
+            CliAction::Install {
+                start: true,
+                recommended: false,
+                disable_oem: Some(true),
+                raw_opts: "1,0,1".into(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&vec_s(&["--install", "0,1"])),
+            CliAction::Install {
+                start: false,
+                recommended: true,
+                disable_oem: None,
+                raw_opts: "0,1".into(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&vec_s(&["--install"])),
+            CliAction::Install {
+                start: true,
+                recommended: true,
+                disable_oem: None,
+                raw_opts: "1,1".into(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&vec_s(&["--uninstall", "1,1"])),
+            CliAction::Uninstall {
+                keep_settings: true,
+                reset_charge: true,
+                raw_opts: "1,1".into(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&vec_s(&["--uninstall"])),
+            CliAction::Uninstall {
+                keep_settings: false,
+                reset_charge: false,
+                raw_opts: "0,0".into(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&vec_s(&["--set-charge-limit", "Home"])),
+            CliAction::Set {
+                name: "charge-limit".into(),
+                value: "Home".into(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&vec_s(&["--set-touchpad"])),
+            CliAction::Set {
+                name: "touchpad".into(),
+                value: String::new(),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&vec_s(&["--self-test"])),
+            CliAction::SelfTest
+        );
+        assert_eq!(
+            parse_cli_args(&vec_s(&["--tray", "--no-elevate"])),
+            CliAction::RunApp {
+                start_in_tray: true,
+                no_elevate: true,
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&[]),
+            CliAction::RunApp {
+                start_in_tray: false,
+                no_elevate: false,
+            }
+        );
+    }
 }

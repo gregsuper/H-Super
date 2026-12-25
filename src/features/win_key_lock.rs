@@ -462,15 +462,78 @@ mod tests {
     fn block_standalone_masks_single_win_but_keeps_win_combo() {
         let mut f = WinKeyFilter::default();
         // Tap Win alone -> masks Start menu on release
-        assert!(!f.process_key(WinKeyLockMode::BlockStandalone, false, VK_LWIN, true, false, false, 0, false, false, false, false).suppress);
-        let d_up = f.process_key(WinKeyLockMode::BlockStandalone, false, VK_LWIN, false, true, false, 0, false, false, false, true);
+        assert!(
+            !f.process_key(
+                WinKeyLockMode::BlockStandalone,
+                false,
+                VK_LWIN,
+                true,
+                false,
+                false,
+                0,
+                false,
+                false,
+                false,
+                false
+            )
+            .suppress
+        );
+        let d_up = f.process_key(
+            WinKeyLockMode::BlockStandalone,
+            false,
+            VK_LWIN,
+            false,
+            true,
+            false,
+            0,
+            false,
+            false,
+            false,
+            true,
+        );
         assert!(!d_up.suppress);
         assert!(d_up.emit_mask_before_pass);
 
         // Press Win + G -> does NOT mask on Win release
-        f.process_key(WinKeyLockMode::BlockStandalone, false, VK_LWIN, true, false, false, 0, false, false, false, false);
-        f.process_key(WinKeyLockMode::BlockStandalone, false, 0x47, true, false, false, 0, false, false, false, false);
-        let combo_up = f.process_key(WinKeyLockMode::BlockStandalone, false, VK_LWIN, false, true, false, 0, false, false, false, true);
+        f.process_key(
+            WinKeyLockMode::BlockStandalone,
+            false,
+            VK_LWIN,
+            true,
+            false,
+            false,
+            0,
+            false,
+            false,
+            false,
+            false,
+        );
+        f.process_key(
+            WinKeyLockMode::BlockStandalone,
+            false,
+            0x47,
+            true,
+            false,
+            false,
+            0,
+            false,
+            false,
+            false,
+            false,
+        );
+        let combo_up = f.process_key(
+            WinKeyLockMode::BlockStandalone,
+            false,
+            VK_LWIN,
+            false,
+            true,
+            false,
+            0,
+            false,
+            false,
+            false,
+            true,
+        );
         assert!(!combo_up.emit_mask_before_pass);
     }
 
@@ -478,14 +541,74 @@ mod tests {
     fn ctrl_win_shortcut_toggles_unless_third_key_pressed() {
         let mut f = WinKeyFilter::default();
         // Ctrl + LWin -> toggle on LWin release
-        f.process_key(WinKeyLockMode::Normal, true, VK_LWIN, true, false, false, 0, true, false, false, false);
-        let up = f.process_key(WinKeyLockMode::Normal, true, VK_LWIN, false, true, false, 0, true, false, false, true);
+        f.process_key(
+            WinKeyLockMode::Normal,
+            true,
+            VK_LWIN,
+            true,
+            false,
+            false,
+            0,
+            true,
+            false,
+            false,
+            false,
+        );
+        let up = f.process_key(
+            WinKeyLockMode::Normal,
+            true,
+            VK_LWIN,
+            false,
+            true,
+            false,
+            0,
+            true,
+            false,
+            false,
+            true,
+        );
         assert!(up.toggle_lock);
 
         // Ctrl + LWin + D (new virtual desktop) -> disarms toggle
-        f.process_key(WinKeyLockMode::Normal, true, VK_LWIN, true, false, false, 0, true, false, false, false);
-        f.process_key(WinKeyLockMode::Normal, true, 0x44, true, false, false, 0, true, false, false, false);
-        let disarmed = f.process_key(WinKeyLockMode::Normal, true, VK_LWIN, false, true, false, 0, true, false, false, true);
+        f.process_key(
+            WinKeyLockMode::Normal,
+            true,
+            VK_LWIN,
+            true,
+            false,
+            false,
+            0,
+            true,
+            false,
+            false,
+            false,
+        );
+        f.process_key(
+            WinKeyLockMode::Normal,
+            true,
+            0x44,
+            true,
+            false,
+            false,
+            0,
+            true,
+            false,
+            false,
+            false,
+        );
+        let disarmed = f.process_key(
+            WinKeyLockMode::Normal,
+            true,
+            VK_LWIN,
+            false,
+            true,
+            false,
+            0,
+            true,
+            false,
+            false,
+            true,
+        );
         assert!(!disarmed.toggle_lock);
     }
 }

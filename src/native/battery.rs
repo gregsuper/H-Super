@@ -82,7 +82,10 @@ pub fn read_health() -> Option<BatteryHealth> {
             designed_mwh: info.designed_capacity,
             full_mwh: info.full_charged_capacity,
             cycles: decode_cycle_count(info.cycle_count),
-            health_percent: compute_health_percent(info.full_charged_capacity, info.designed_capacity),
+            health_percent: compute_health_percent(
+                info.full_charged_capacity,
+                info.designed_capacity,
+            ),
         })
     })
 }
@@ -197,7 +200,9 @@ fn read_information(
     }
 }
 
-fn first_battery<T>(mut reader: impl FnMut(windows::Win32::Foundation::HANDLE, u32) -> Option<T>) -> Option<T> {
+fn first_battery<T>(
+    mut reader: impl FnMut(windows::Win32::Foundation::HANDLE, u32) -> Option<T>,
+) -> Option<T> {
     use windows::core::{GUID, PCWSTR};
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Storage::FileSystem::{
@@ -246,7 +251,9 @@ fn first_battery<T>(mut reader: impl FnMut(windows::Win32::Foundation::HANDLE, u
         } else {
             None
         };
-        unsafe { let _ = CloseHandle(handle); }
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
         if result.is_some() {
             return result;
         }

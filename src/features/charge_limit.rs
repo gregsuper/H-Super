@@ -103,6 +103,69 @@ pub fn save_chosen(preset: &str) {
     let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Charge.Once", None);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargeOnceRestoreReason {
+    ReachedFull,
+    UnpluggedAfterCharge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargeOnceDecision {
+    Inactive,
+    KeepOff { mark_saw_charger: bool },
+    RestoreChosen(ChargeOnceRestoreReason),
+}
+
+/// Unified pure decision rule for "Charge to 100% once" across startup, resume,
+/// battery percentage ticks, and AC/DC transitions.
+pub fn evaluate_charge_once(
+    once_active: bool,
+    saw_charger: bool,
+    plugged_in: bool,
+    battery_pct: Option<u8>,
+) -> ChargeOnceDecision {
+    if !once_active {
+        return ChargeOnceDecision::Inactive;
+    }
+    if plugged_in {
+        if battery_pct.is_some_and(|p| p >= 100) {
+            return ChargeOnceDecision::RestoreChosen(ChargeOnceRestoreReason::ReachedFull);
+        }
+        return ChargeOnceDecision::KeepOff {
+            mark_saw_charger: !saw_charger,
+        };
+    }
+    if saw_charger {
+        ChargeOnceDecision::RestoreChosen(ChargeOnceRestoreReason::UnpluggedAfterCharge)
+    } else {
+        ChargeOnceDecision::KeepOff {
+            mark_saw_charger: false,
+        }
+    }
+}
+
+pub fn reconcile_charge_once(
+    plugged_in: bool,
+    battery_pct: Option<u8>,
+) -> Result<Option<ChargeOnceRestoreReason>, String> {
+    let once = registry::read_hkcu_flag(H_SUPER_KEY, "Charge.Once").unwrap_or(false);
+    let saw_charger =
+        registry::read_hkcu_flag(H_SUPER_KEY, "Charge.OnceSawCharger").unwrap_or(false);
+    match evaluate_charge_once(once, saw_charger, plugged_in, battery_pct) {
+        ChargeOnceDecision::Inactive => Ok(None),
+        ChargeOnceDecision::KeepOff { mark_saw_charger } => {
+            if mark_saw_charger {
+                let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Charge.OnceSawCharger", Some(true));
+            }
+            Ok(None)
+        }
+        ChargeOnceDecision::RestoreChosen(reason) => {
+            set_charge_once(false, plugged_in)?;
+            Ok(Some(reason))
+        }
+    }
+}
+
 pub fn set_charge_once(on: bool, plugged_in: bool) -> Result<(), String> {
     if on {
         crate::hardware::privileged::run_action("charge-limit", "Off", true)?;
@@ -147,5 +210,44 @@ mod tests {
         assert_eq!(decode_charge_turbo(&[0x00, 0x02]), Some(false));
         assert_eq!(decode_charge_turbo(&[0x01, 0x01]), None);
         assert_eq!(decode_charge_turbo(&[0x00]), None);
+    }
+
+    #[test]
+    fn charge_once_state_machine_handles_charging_full_unplug_and_restart() {
+        assert_eq!(
+            evaluate_charge_once(false, false, true, Some(100)),
+            ChargeOnceDecision::Inactive
+        );
+        // Enabled on battery before plugging in: stays Off without restoring early
+        assert_eq!(
+            evaluate_charge_once(true, false, false, Some(50)),
+            ChargeOnceDecision::KeepOff {
+                mark_saw_charger: false
+            }
+        );
+        // Plugged in at 80%: keeps Off and records SawCharger
+        assert_eq!(
+            evaluate_charge_once(true, false, true, Some(80)),
+            ChargeOnceDecision::KeepOff {
+                mark_saw_charger: true
+            }
+        );
+        // Restart while still charging at 85% with SawCharger=true: still stays Off
+        assert_eq!(
+            evaluate_charge_once(true, true, true, Some(85)),
+            ChargeOnceDecision::KeepOff {
+                mark_saw_charger: false
+            }
+        );
+        // Reaches 100% while plugged in: restores chosen preset automatically
+        assert_eq!(
+            evaluate_charge_once(true, true, true, Some(100)),
+            ChargeOnceDecision::RestoreChosen(ChargeOnceRestoreReason::ReachedFull)
+        );
+        // Unplugged at 85% (or restarted on battery after sleeping unplugged): restores chosen preset
+        assert_eq!(
+            evaluate_charge_once(true, true, false, Some(85)),
+            ChargeOnceDecision::RestoreChosen(ChargeOnceRestoreReason::UnpluggedAfterCharge)
+        );
     }
 }

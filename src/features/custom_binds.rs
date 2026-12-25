@@ -185,7 +185,9 @@ fn upsert_bind_in(
         }
         _ => {
             if binds.len() >= MAX_CUSTOM_BINDS {
-                return Err(format!("Maximum of {MAX_CUSTOM_BINDS} custom binds reached"));
+                return Err(format!(
+                    "Maximum of {MAX_CUSTOM_BINDS} custom binds reached"
+                ));
             }
             binds.push(bind);
         }
@@ -305,9 +307,7 @@ pub fn sync_hook_now() {
 }
 
 pub fn is_capturing() -> bool {
-    runtime_lock()
-        .lock()
-        .is_ok_and(|rt| rt.capture.active)
+    runtime_lock().lock().is_ok_and(|rt| rt.capture.active)
 }
 
 pub fn need_low_level_hook() -> bool {
@@ -330,7 +330,11 @@ pub fn read_state() -> CustomBindsState {
     };
     let (capturing, capture_target, capture_preview) = {
         let rt = runtime_lock().lock().unwrap();
-        (rt.capture.active, rt.capture.target_idx, rt.capture.preview.clone())
+        (
+            rt.capture.active,
+            rt.capture.target_idx,
+            rt.capture.preview.clone(),
+        )
     };
     CustomBindsState {
         enabled,
@@ -467,7 +471,7 @@ pub fn process_ll_key(msg: u32, vk: u32, scan: u32, flags: u32) -> HookOutcome {
 
     let outcome = {
         let mut rt = runtime_lock().lock().unwrap();
-        
+
         process_key_inner(
             &mut rt,
             &rules,
@@ -484,7 +488,11 @@ pub fn process_ll_key(msg: u32, vk: u32, scan: u32, flags: u32) -> HookOutcome {
 
     if let Some((target_idx, modifiers, trigger)) = commit_capture {
         let existing_action = target_idx
-            .and_then(|i| read_binds().get(i).map(|b| (b.action.clone(), b.command.clone())))
+            .and_then(|i| {
+                read_binds()
+                    .get(i)
+                    .map(|b| (b.action.clone(), b.command.clone()))
+            })
             .unwrap_or_else(|| ("PlayPause".to_string(), None));
         let _ = add_or_replace_bind(
             target_idx,
@@ -544,7 +552,8 @@ fn process_key_inner(
 
             if !is_standard_modifier(&key) && rt.capture.held.len() >= 3 {
                 let len = rt.capture.held.len();
-                let mods: Vec<String> = rt.capture.held[..len - 1].iter().take(2).cloned().collect();
+                let mods: Vec<String> =
+                    rt.capture.held[..len - 1].iter().take(2).cloned().collect();
                 let trig = rt.capture.held[len - 1].clone();
                 rt.capture.active = false;
                 rt.capture.committed = true;
@@ -638,7 +647,9 @@ fn process_key_inner(
         .enumerate()
         .filter(|(_, b)| {
             b.trigger == key
-                && b.modifiers.iter().all(|m| m != &key && rt.pressed.contains(m))
+                && b.modifiers
+                    .iter()
+                    .all(|m| m != &key && rt.pressed.contains(m))
         })
         .max_by_key(|(_, b)| b.modifiers.len())
         .map(|(idx, b)| (idx, b.clone()));
@@ -751,17 +762,50 @@ mod tests {
 
         // Hold NumDel + press NumPgUp, then release NumPgUp -> commits 2-key Numpad chord
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x6E, 0x53, 0, Instant::now(), &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYDOWN,
+                0x6E,
+                0x53,
+                0,
+                Instant::now(),
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
         assert!(commit.is_none());
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x21, 0x49, 0, Instant::now(), &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYDOWN,
+                0x21,
+                0x49,
+                0,
+                Instant::now(),
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
         assert!(commit.is_none());
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYUP, 0x21, 0x49, 0, Instant::now(), &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYUP,
+                0x21,
+                0x49,
+                0,
+                Instant::now(),
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
         assert_eq!(
@@ -769,7 +813,18 @@ mod tests {
             Some((Some(2), vec!["NumDel".to_string()], "Num9".to_string()))
         );
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYUP, 0x6E, 0x53, 0, Instant::now(), &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYUP,
+                0x6E,
+                0x53,
+                0,
+                Instant::now(),
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
 
@@ -780,13 +835,50 @@ mod tests {
             ..Default::default()
         };
         commit = None;
-        let _ = process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x6E, 0x53, 0, Instant::now(), &mut commit, &mut cancel, &mut refresh);
-        let _ = process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x60, 0x52, 0, Instant::now(), &mut commit, &mut cancel, &mut refresh);
+        let _ = process_key_inner(
+            &mut rt,
+            &rules,
+            WM_KEYDOWN,
+            0x6E,
+            0x53,
+            0,
+            Instant::now(),
+            &mut commit,
+            &mut cancel,
+            &mut refresh,
+        );
+        let _ = process_key_inner(
+            &mut rt,
+            &rules,
+            WM_KEYDOWN,
+            0x60,
+            0x52,
+            0,
+            Instant::now(),
+            &mut commit,
+            &mut cancel,
+            &mut refresh,
+        );
         assert!(commit.is_none());
-        let _ = process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x69, 0x49, 0, Instant::now(), &mut commit, &mut cancel, &mut refresh);
+        let _ = process_key_inner(
+            &mut rt,
+            &rules,
+            WM_KEYDOWN,
+            0x69,
+            0x49,
+            0,
+            Instant::now(),
+            &mut commit,
+            &mut cancel,
+            &mut refresh,
+        );
         assert_eq!(
             commit,
-            Some((None, vec!["NumDel".to_string(), "Num0".to_string()], "Num9".to_string()))
+            Some((
+                None,
+                vec!["NumDel".to_string(), "Num0".to_string()],
+                "Num9".to_string()
+            ))
         );
 
         // Single non-modifier key (F13) commits on release
@@ -795,9 +887,31 @@ mod tests {
             ..Default::default()
         };
         commit = None;
-        let _ = process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x7C, 0, 0, Instant::now(), &mut commit, &mut cancel, &mut refresh);
+        let _ = process_key_inner(
+            &mut rt,
+            &rules,
+            WM_KEYDOWN,
+            0x7C,
+            0,
+            0,
+            Instant::now(),
+            &mut commit,
+            &mut cancel,
+            &mut refresh,
+        );
         assert!(commit.is_none());
-        let _ = process_key_inner(&mut rt, &rules, WM_KEYUP, 0x7C, 0, 0, Instant::now(), &mut commit, &mut cancel, &mut refresh);
+        let _ = process_key_inner(
+            &mut rt,
+            &rules,
+            WM_KEYUP,
+            0x7C,
+            0,
+            0,
+            Instant::now(),
+            &mut commit,
+            &mut cancel,
+            &mut refresh,
+        );
         assert_eq!(commit, Some((None, vec![], "F13".to_string())));
     }
 
@@ -820,11 +934,33 @@ mod tests {
 
         // Combo: NumDel down -> NumPgUp down -> NumPgUp up -> NumDel up
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x6E, 0x53, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYDOWN,
+                0x6E,
+                0x53,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x69, 0x49, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYDOWN,
+                0x69,
+                0x49,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Trigger {
                 action: "NextTrack".into(),
                 command: None,
@@ -833,25 +969,80 @@ mod tests {
         );
         // Key repeat on non-repeatable action stays swallowed
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x69, 0x49, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYDOWN,
+                0x69,
+                0x49,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYUP, 0x69, 0x49, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYUP,
+                0x69,
+                0x49,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYUP, 0x6E, 0x53, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYUP,
+                0x6E,
+                0x53,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
 
         // Solo tap: NumDel down -> NumDel up replays the original keystroke
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x6E, 0x53, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYDOWN,
+                0x6E,
+                0x53,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYUP, 0x6E, 0x53, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYUP,
+                0x6E,
+                0x53,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::ReplayTap {
                 vk: 0x6E,
                 scan: 0x53,
@@ -878,15 +1069,48 @@ mod tests {
         let t0 = Instant::now();
 
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x6E, 0x53, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYDOWN,
+                0x6E,
+                0x53,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x60, 0x52, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYDOWN,
+                0x60,
+                0x52,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x69, 0x49, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYDOWN,
+                0x69,
+                0x49,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Trigger {
                 action: "NextTrack".into(),
                 command: None,
@@ -894,25 +1118,80 @@ mod tests {
             }
         );
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYUP, 0x69, 0x49, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYUP,
+                0x69,
+                0x49,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYUP, 0x60, 0x52, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYUP,
+                0x60,
+                0x52,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYUP, 0x6E, 0x53, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYUP,
+                0x6E,
+                0x53,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::Swallow
         );
 
         // Typing Num0 alone without holding NumDel must pass through immediately (no reorder)
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYDOWN, 0x60, 0x52, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYDOWN,
+                0x60,
+                0x52,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::PassThrough
         );
         assert_eq!(
-            process_key_inner(&mut rt, &rules, WM_KEYUP, 0x60, 0x52, 0, t0, &mut commit, &mut cancel, &mut refresh),
+            process_key_inner(
+                &mut rt,
+                &rules,
+                WM_KEYUP,
+                0x60,
+                0x52,
+                0,
+                t0,
+                &mut commit,
+                &mut cancel,
+                &mut refresh
+            ),
             HookOutcome::PassThrough
         );
     }
@@ -932,7 +1211,11 @@ mod tests {
         append_numpad_media_pack_into(&mut binds);
         assert_eq!(binds.len(), 3);
         append_numpad_media_pack_into(&mut binds);
-        assert_eq!(binds.len(), 3, "media pack should deduplicate existing shortcuts");
+        assert_eq!(
+            binds.len(),
+            3,
+            "media pack should deduplicate existing shortcuts"
+        );
 
         let json = serde_json::to_string(&binds).unwrap();
         let parsed: Vec<CustomKeyBind> = serde_json::from_str(&json).unwrap();

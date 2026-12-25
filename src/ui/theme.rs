@@ -115,7 +115,10 @@ mod tests {
         assert!((white.a - 0.96).abs() < 1e-6);
 
         let d2d = white.to_d2d();
-        assert_eq!((d2d.r, d2d.g, d2d.b, d2d.a), (white.r, white.g, white.b, white.a));
+        assert_eq!(
+            (d2d.r, d2d.g, d2d.b, d2d.a),
+            (white.r, white.g, white.b, white.a)
+        );
     }
 
     #[test]

@@ -43,8 +43,7 @@ fn read_fan(index: u8) -> (Option<u16>, Option<u16>) {
 }
 
 fn read_temperature(zone: u8) -> Option<u8> {
-    bios::try_run(bios::command(0x02, 0x02, &[zone]))
-        .and_then(|r| bios::byte(&r, 2))
+    bios::try_run(bios::command(0x02, 0x02, &[zone])).and_then(|r| bios::byte(&r, 2))
 }
 
 pub fn decode_charger_watts(reply: &[u8]) -> Option<u16> {

@@ -76,11 +76,19 @@ pub(crate) fn build_task_xml(exe_str: &str) -> String {
 
 pub fn set_enabled(enabled: bool) -> Result<(), String> {
     if !enabled {
-        let _ = std::process::Command::new("schtasks.exe")
-            .args(["/Delete", "/TN", TASK_NAME, "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        let _ = registry::write_hkcu_string(RUN_KEY, TASK_NAME, None);
+        let task = |args: &[&str]| {
+            std::process::Command::new("schtasks.exe")
+                .args(args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("Cannot manage startup task: {e}"))
+        };
+        if task(&["/Query", "/TN", TASK_NAME])?.status.success()
+            && !task(&["/Delete", "/TN", TASK_NAME, "/F"])?.status.success()
+        {
+            return Err("Cannot delete HSuper startup task".into());
+        }
+        registry::write_hkcu_string(RUN_KEY, TASK_NAME, None)?;
         *CACHED_ENABLED.lock().unwrap() = Some(false);
         return Ok(());
     }
@@ -196,11 +204,14 @@ pub fn repair_task_if_needed() {
         return;
     }
     let xml = String::from_utf8_lossy(&out.stdout);
-    let needs_repair = xml.contains("<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>")
+    let needs_repair = xml
+        .contains("<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>")
         || xml.contains("<StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>")
         || !xml.contains("<GroupId>S-1-5-32-545</GroupId>");
     if needs_repair {
-        crate::maintenance::logger::info("Repairing HSuper scheduled task for battery & multi-user support");
+        crate::maintenance::logger::info(
+            "Repairing HSuper scheduled task for battery & multi-user support",
+        );
         let _ = set_enabled(true);
     }
 }
@@ -212,7 +223,8 @@ mod tests {
     #[test]
     fn task_xml_escapes_path_and_sets_tray_and_battery_flags() {
         let xml = build_task_xml(r#"C:\Program Files\H & "Super"\HSuper.exe"#);
-        assert!(xml.contains(r"<Command>C:\Program Files\H &amp; &quot;Super&quot;\HSuper.exe</Command>"));
+        assert!(xml
+            .contains(r"<Command>C:\Program Files\H &amp; &quot;Super&quot;\HSuper.exe</Command>"));
         assert!(xml.contains("<Arguments>--tray</Arguments>"));
         assert!(xml.contains("<GroupId>S-1-5-32-545</GroupId>"));
         assert!(!xml.contains("<LogonType>"));

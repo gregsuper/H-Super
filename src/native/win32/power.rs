@@ -6,7 +6,6 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW,
     FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
@@ -16,6 +15,7 @@ use windows::Win32::System::Power::{
     SYSTEM_POWER_STATUS,
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::IO::DeviceIoControl;
 // ---- Power & Execution State ----
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -187,10 +187,16 @@ pub fn read_battery_health() -> Option<BatteryHealth> {
             .is_ok()
         };
         if !tag_ok || tag == 0 {
-            unsafe { let _ = CloseHandle(handle); }
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
             continue;
         }
-        let query = BatteryQueryInfo { tag, level: 0, at_rate: 0 };
+        let query = BatteryQueryInfo {
+            tag,
+            level: 0,
+            at_rate: 0,
+        };
         let mut info = BatteryInformation::default();
         let info_ok = unsafe {
             DeviceIoControl(
@@ -205,7 +211,9 @@ pub fn read_battery_health() -> Option<BatteryHealth> {
             )
             .is_ok()
         };
-        unsafe { let _ = CloseHandle(handle); }
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
         if info_ok {
             if let Some(health) = compute_battery_health(
                 info.designed_capacity,
@@ -243,7 +251,9 @@ pub fn read_cpu_load_percent() -> Option<u8> {
         let total = dk.saturating_add(du);
         if total > 0 {
             let busy = total.saturating_sub(di);
-            let pct = ((busy as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u8;
+            let pct = ((busy as f64 / total as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8;
             *prev = Some(cur);
             let mut last = LAST_PCT.lock().unwrap();
             *last = Some(pct);
@@ -291,7 +301,10 @@ pub fn read_cpu_clock_ghz() -> Option<f32> {
 
 pub fn total_ram_gb() -> Option<u32> {
     let mut kb: u64 = 0;
-    if unsafe { windows::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory(&mut kb) }.is_ok()
+    if unsafe {
+        windows::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory(&mut kb)
+    }
+    .is_ok()
         && kb > 0
     {
         let gb = (kb as f64 / (1024.0 * 1024.0)).round() as u32;
@@ -339,7 +352,16 @@ pub fn total_fixed_storage_text() -> Option<String> {
             continue;
         }
         let mut total_number_of_bytes = 0u64;
-        if unsafe { GetDiskFreeSpaceExW(PCWSTR(wdrv.as_ptr()), None, Some(&mut total_number_of_bytes), None) }.is_ok() {
+        if unsafe {
+            GetDiskFreeSpaceExW(
+                PCWSTR(wdrv.as_ptr()),
+                None,
+                Some(&mut total_number_of_bytes),
+                None,
+            )
+        }
+        .is_ok()
+        {
             total_bytes = total_bytes.saturating_add(total_number_of_bytes);
         }
     }
@@ -372,7 +394,8 @@ const GUID_PERFORMANCE: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c0
 pub fn get_power_overlay_mode() -> Option<&'static str> {
     type FnGetOverlay = unsafe extern "system" fn(*mut GUID) -> u32;
     let wlib = to_wide("powrprof.dll");
-    let hmod = unsafe { LoadLibraryExW(PCWSTR(wlib.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?;
+    let hmod = unsafe { LoadLibraryExW(PCWSTR(wlib.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        .ok()?;
     let ptr = unsafe { GetProcAddress(hmod, windows::core::s!("PowerGetEffectiveOverlayScheme")) }?;
     let func: FnGetOverlay = unsafe { std::mem::transmute(ptr) };
     let mut guid = GUID::zeroed();
@@ -421,11 +444,9 @@ pub fn get_power_state() -> PowerState {
     system_power_status()
 }
 
-
 pub fn set_execution_state(active: bool, keep_screen: bool) {
     set_keep_awake_state(active, keep_screen);
 }
-
 
 /// Reads Windows lid-close action for (AC, DC): true means "Do nothing" (keep running).
 pub fn get_lid_keep_running() -> (bool, bool) {
@@ -443,9 +464,23 @@ pub fn get_lid_keep_running() -> (bool, bool) {
         }
         let mut ac = 1u32;
         let mut dc = 1u32;
-        let _ = PowerReadACValueIndex(None, Some(scheme_ptr), Some(&sub_buttons), Some(&lid_action), &mut ac);
-        let _ = PowerReadDCValueIndex(None, Some(scheme_ptr), Some(&sub_buttons), Some(&lid_action), &mut dc);
-        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(scheme_ptr as *mut _));
+        let _ = PowerReadACValueIndex(
+            None,
+            Some(scheme_ptr),
+            Some(&sub_buttons),
+            Some(&lid_action),
+            &mut ac,
+        );
+        let _ = PowerReadDCValueIndex(
+            None,
+            Some(scheme_ptr),
+            Some(&sub_buttons),
+            Some(&lid_action),
+            &mut dc,
+        );
+        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(
+            scheme_ptr as *mut _,
+        ));
         (ac == 0, dc == 0)
     }
 }
@@ -469,7 +504,9 @@ pub fn set_lid_keep_running(on_battery: bool, keep_running: bool) -> Result<(), 
             PowerWriteACValueIndex(None, scheme_ptr, Some(&sub_buttons), Some(&lid_action), val).0
         };
         let _ = PowerSetActiveScheme(None, Some(scheme_ptr));
-        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(scheme_ptr as *mut _));
+        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(
+            scheme_ptr as *mut _,
+        ));
         if err != 0 {
             return Err(format!("PowerWrite lid action failed: {err}"));
         }
@@ -500,15 +537,26 @@ mod tests {
         let h = compute_battery_health(60_000, 54_000, 42).unwrap();
         assert_eq!(h.health_percent, 90);
         assert_eq!(h.cycles, Some(42));
-        assert_eq!(compute_battery_health(60_000, 60_000, 0).unwrap().cycles, None);
+        assert_eq!(
+            compute_battery_health(60_000, 60_000, 0).unwrap().cycles,
+            None
+        );
     }
 
     #[test]
     fn formats_fixed_storage_capacities_in_gb_and_tb() {
         assert_eq!(format_storage_bytes(0), None);
-        assert_eq!(format_storage_bytes(512_000_000_000).as_deref(), Some("512 GB"));
-        assert_eq!(format_storage_bytes(1_000_000_000_000).as_deref(), Some("1 TB"));
-        assert_eq!(format_storage_bytes(1_500_000_000_000).as_deref(), Some("1.5 TB"));
+        assert_eq!(
+            format_storage_bytes(512_000_000_000).as_deref(),
+            Some("512 GB")
+        );
+        assert_eq!(
+            format_storage_bytes(1_000_000_000_000).as_deref(),
+            Some("1 TB")
+        );
+        assert_eq!(
+            format_storage_bytes(1_500_000_000_000).as_deref(),
+            Some("1.5 TB")
+        );
     }
 }
-

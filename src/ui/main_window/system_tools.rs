@@ -63,37 +63,48 @@ impl MainWindow {
                 self.info = Some(t("Clear history"));
             }
             MainMsg::LoadDrivers => self.start_drivers(ctx),
+            MainMsg::ToggleInstalledDrivers => {
+                self.installed_drivers_expanded = !self.installed_drivers_expanded;
+            }
             MainMsg::DriversDone(res) => {
                 self.drivers_loading = false;
                 match res {
                     Ok(cat) => {
+                        let incomplete = cat.offering_code.is_none() || cat.checked_categories == 0;
                         if cat.offering_code.is_none() {
                             self.error = Some(t("HONOR's server didn't respond. Try again later."));
                         }
+                        self.drivers_last_failed = incomplete;
                         self.driver_catalog = Some(cat);
                     }
-                    Err(e) => self.error = Some(e),
+                    Err(e) => {
+                        self.drivers_last_failed = true;
+                        self.error = Some(e);
+                    }
                 }
             }
-            MainMsg::DownloadDriver { url, title, category, version } => {
+            MainMsg::DownloadDriver {
+                url,
+                title,
+                category,
+                version,
+            } => {
                 self.error = None;
                 self.info = None;
                 let done = ctx.completion();
                 if drivers::start_download_async(url, title, category, version, move |res| {
                     let _ = done.complete(MainMsg::DriverInstallPrepared(res));
                 }) {
-                    self.driver_install_timer = Some(ctx.set_timeout(
-                        Duration::from_millis(150),
-                        MainMsg::TickDriverInstall,
-                    ));
+                    self.driver_install_timer = Some(
+                        ctx.set_timeout(Duration::from_millis(150), MainMsg::TickDriverInstall),
+                    );
                 }
             }
             MainMsg::TickDriverInstall => {
                 if drivers::is_install_busy() {
-                    self.driver_install_timer = Some(ctx.set_timeout(
-                        Duration::from_millis(150),
-                        MainMsg::TickDriverInstall,
-                    ));
+                    self.driver_install_timer = Some(
+                        ctx.set_timeout(Duration::from_millis(150), MainMsg::TickDriverInstall),
+                    );
                 } else {
                     self.driver_install_timer = None;
                 }
@@ -111,10 +122,9 @@ impl MainWindow {
                 if drivers::start_confirmed_install_async(move |res| {
                     let _ = done.complete(MainMsg::DriverExecuteDone(res));
                 }) {
-                    self.driver_install_timer = Some(ctx.set_timeout(
-                        Duration::from_millis(150),
-                        MainMsg::TickDriverInstall,
-                    ));
+                    self.driver_install_timer = Some(
+                        ctx.set_timeout(Duration::from_millis(150), MainMsg::TickDriverInstall),
+                    );
                 }
             }
             MainMsg::DriverExecuteDone(res) => {
@@ -220,7 +230,11 @@ impl MainWindow {
                     } else {
                         osd_window::PopupIcon::TouchpadOff
                     },
-                    t(if on { "Touchscreen on" } else { "Touchscreen off" }),
+                    t(if on {
+                        "Touchscreen on"
+                    } else {
+                        "Touchscreen off"
+                    }),
                     None,
                     None,
                 );
@@ -247,7 +261,11 @@ impl MainWindow {
                             } else {
                                 osd_window::PopupIcon::Microphone
                             },
-                            t(if muted { "Microphone off" } else { "Microphone on" }),
+                            t(if muted {
+                                "Microphone off"
+                            } else {
+                                "Microphone on"
+                            }),
                             None,
                             None,
                         );
@@ -294,11 +312,8 @@ impl MainWindow {
                 );
             }
             MainMsg::LangSelect(val) => {
-                let _ = registry::write_hkcu_string(
-                    registry::H_SUPER_KEY,
-                    "App.Language",
-                    Some(val),
-                );
+                let _ =
+                    registry::write_hkcu_string(registry::H_SUPER_KEY, "App.Language", Some(val));
                 self.refresh(ctx);
             }
             MainMsg::ThemeSelect(val) => {
@@ -335,7 +350,9 @@ impl MainWindow {
                 let _ = crate::features::power_tuning::set_auto_saver(false, false, 0);
                 let _ = display::set_auto_rate(false);
                 self.error = None;
-                self.info = Some(t("All background triggers disabled. Hardware settings stay manual."));
+                self.info = Some(t(
+                    "All background triggers disabled. Hardware settings stay manual.",
+                ));
                 self.refresh(ctx);
             }
             MainMsg::ToggleStartup(on) => {
@@ -347,17 +364,16 @@ impl MainWindow {
                 }
             }
             MainMsg::ToggleOsdEnabled(on) => {
-                let _ = registry::write_hkcu_flag(
-                    registry::H_SUPER_KEY,
-                    "App.OsdEnabled",
-                    Some(on),
-                );
+                let _ =
+                    registry::write_hkcu_flag(registry::H_SUPER_KEY, "App.OsdEnabled", Some(on));
                 self.snap.osd_enabled = on;
             }
             MainMsg::ToggleVbs(on) => {
                 self.snap.vbs_enabled = on;
                 self.run_priv_async("vbs-enabled", if on { "true" } else { "false" }, ctx);
-                self.info = Some(t("Restart Windows for Core Isolation (VBS) changes to take effect."));
+                self.info = Some(t(
+                    "Restart Windows for Core Isolation (VBS) changes to take effect.",
+                ));
             }
             MainMsg::PcManagerCompatMode(mode) => {
                 if let Err(e) = crate::features::pc_manager_compat::set_mode(mode) {
@@ -419,11 +435,8 @@ impl MainWindow {
                 }
             }
             MainMsg::ToggleUpdateCheck(on) => {
-                let _ = registry::write_hkcu_flag(
-                    registry::H_SUPER_KEY,
-                    "App.UpdateCheck",
-                    Some(on),
-                );
+                let _ =
+                    registry::write_hkcu_flag(registry::H_SUPER_KEY, "App.UpdateCheck", Some(on));
                 self.refresh(ctx);
             }
             MainMsg::CheckUpdates => {
@@ -619,7 +632,9 @@ impl MainWindow {
             grouped_card(vec![action_row(
                 None,
                 &t("Open sidebar (Ctrl+Alt+V)"),
-                Some(&t("Slides out the clipboard history from the right edge of the screen.")),
+                Some(&t(
+                    "Slides out the clipboard history from the right edge of the screen.",
+                )),
                 None,
                 c,
                 ctx.message(MainMsg::OpenClipboard),
@@ -636,9 +651,27 @@ impl MainWindow {
             section_title(&t("History size")),
             grouped_card_with_dividers(
                 vec![
-                    choice_row(&tf("{0} items", &["15"]), None, max_items == 15, c, ctx.message(MainMsg::ClipboardSize(15))),
-                    choice_row(&tf("{0} items", &["30"]), None, max_items == 30, c, ctx.message(MainMsg::ClipboardSize(30))),
-                    choice_row(&tf("{0} items", &["50"]), None, max_items == 50, c, ctx.message(MainMsg::ClipboardSize(50))),
+                    choice_row(
+                        &tf("{0} items", &["15"]),
+                        None,
+                        max_items == 15,
+                        c,
+                        ctx.message(MainMsg::ClipboardSize(15)),
+                    ),
+                    choice_row(
+                        &tf("{0} items", &["30"]),
+                        None,
+                        max_items == 30,
+                        c,
+                        ctx.message(MainMsg::ClipboardSize(30)),
+                    ),
+                    choice_row(
+                        &tf("{0} items", &["50"]),
+                        None,
+                        max_items == 50,
+                        c,
+                        ctx.message(MainMsg::ClipboardSize(50)),
+                    ),
                 ],
                 c,
             ),
@@ -672,7 +705,9 @@ impl MainWindow {
                     action_row(
                         Some("\u{E774}"),
                         &t("Open HUAWEI Support"),
-                        Some(&t("Download official MateBook drivers and BIOS from HUAWEI Support.")),
+                        Some(&t(
+                            "Download official MateBook drivers and BIOS from HUAWEI Support.",
+                        )),
                         Some(&t("Open website")),
                         c,
                         ctx.message(MainMsg::OpenPath(drivers::huawei_support_url())),
@@ -681,21 +716,11 @@ impl MainWindow {
                 c,
             )]
         } else {
-            let status_title = if self.drivers_loading {
-                t("Checking for updates…")
-            } else if let Some(cat) = &self.driver_catalog {
-                let n = cat.packages.len();
-                if n == 0 {
-                    t("Everything is up to date")
-                } else if n == 1 {
-                    t("1 update available")
-                } else {
-                    let ns = n.to_string();
-                    tf("{0} updates available", &[&ns])
-                }
-            } else {
-                t("Reading installed drivers…")
-            };
+            let status_title = driver_status_title(
+                self.drivers_loading,
+                self.driver_catalog.as_ref(),
+                self.drivers_last_failed,
+            );
 
             let top_row = if self.drivers_loading {
                 info_row(Some("\u{E895}"), &status_title, Some(&status_sub), None, c)
@@ -718,7 +743,33 @@ impl MainWindow {
                 c,
             );
 
-            let mut v = vec![grouped_card_with_dividers(vec![top_row, privacy_row], c)];
+            let mut header_rows = vec![top_row];
+            if !self.drivers_loading {
+                if self.drivers_last_failed && self.driver_catalog.is_some() {
+                    header_rows.push(info_row(
+                        Some("\u{E7BA}"),
+                        &t("Showing previous result — last check failed"),
+                        None,
+                        None,
+                        c,
+                    ));
+                }
+                if let Some(cat) = &self.driver_catalog {
+                    if !cat.failed_categories.is_empty() {
+                        let failed_list = cat.failed_categories.join(", ");
+                        header_rows.push(info_row(
+                            Some("\u{E7BA}"),
+                            &t("Some driver categories failed to load"),
+                            Some(&tf("Failed categories: {0}", &[&failed_list])),
+                            None,
+                            c,
+                        ));
+                    }
+                }
+            }
+            header_rows.push(privacy_row);
+
+            let mut v = vec![grouped_card_with_dividers(header_rows, c)];
 
             if self.drivers_loading {
                 v.push(ProgressBar::new().is_indeterminate(true).into());
@@ -948,14 +999,21 @@ impl MainWindow {
             }
 
             if let Some(cat) = &self.driver_catalog {
-                if !cat.packages.is_empty() {
-                    v.push(section_title(&t("Updates available")));
+                for confirmed in [true, false] {
                     let rows: Vec<View> = cat
                         .packages
                         .iter()
-                        .take(30)
+                        .filter(|pkg| pkg.installed_version.is_some() == confirmed)
                         .map(|pkg| {
-                            let sub = format!("{} · {}", pkg.category, pkg.version);
+                            let detail = match &pkg.installed_version {
+                                Some(local) => {
+                                    tf("Installed {0} · HONOR {1}", &[local, &pkg.version])
+                                }
+                                None => {
+                                    tf("Installed version unknown · HONOR {0}", &[&pkg.version])
+                                }
+                            };
+                            let sub = format!("{} · {detail}", pkg.category);
                             button_row(
                                 &pkg.title,
                                 Some(&sub),
@@ -971,6 +1029,46 @@ impl MainWindow {
                             )
                         })
                         .collect();
+                    if !rows.is_empty() {
+                        let label = if confirmed {
+                            t("Updates available")
+                        } else {
+                            t("Check versions manually")
+                        };
+                        v.push(section_title(&label));
+                        v.push(grouped_card_with_dividers(rows, c));
+                    }
+                }
+                if !cat.installed.is_empty() {
+                    let newer = cat.installed.iter().filter(|item| item.newer).count();
+                    let same = cat.installed.len() - newer;
+                    let summary = tf(
+                        "Matching versions: {0} · Newer on this PC: {1}",
+                        &[&same.to_string(), &newer.to_string()],
+                    );
+                    let mut rows = vec![spoiler_row(
+                        Some("\u{E73E}"),
+                        &t("Already installed"),
+                        Some(&summary),
+                        None,
+                        self.installed_drivers_expanded,
+                        c,
+                        ctx.message(MainMsg::ToggleInstalledDrivers),
+                    )];
+                    if self.installed_drivers_expanded {
+                        for item in &cat.installed {
+                            let detail = tf(
+                                "Installed {0} · HONOR {1}",
+                                &[&item.installed_version, &item.catalog_version],
+                            );
+                            let status = if item.newer {
+                                t("Newer on this PC")
+                            } else {
+                                t("Up to date")
+                            };
+                            rows.push(info_row(None, &item.title, Some(&detail), Some(&status), c));
+                        }
+                    }
                     v.push(grouped_card_with_dividers(rows, c));
                 }
             }
@@ -1073,7 +1171,9 @@ impl MainWindow {
                         action_row(
                             Some("\u{E896}"),
                             &t("Back up drivers"),
-                            Some(&t("Exports all installed third-party drivers to a backup folder.")),
+                            Some(&t(
+                                "Exports all installed third-party drivers to a backup folder.",
+                            )),
                             Some(&t("Back up again")),
                             c,
                             ctx.message(MainMsg::BackupDrivers),
@@ -1102,7 +1202,9 @@ impl MainWindow {
                     action_row(
                         Some("\u{E896}"),
                         &t("Back up drivers"),
-                        Some(&t("Exports all installed third-party drivers to a backup folder.")),
+                        Some(&t(
+                            "Exports all installed third-party drivers to a backup folder.",
+                        )),
                         Some(&t("Back up again")),
                         c,
                         ctx.message(MainMsg::BackupDrivers),
@@ -1123,7 +1225,9 @@ impl MainWindow {
                     action_row(
                         Some("\u{E896}"),
                         &t("Back up drivers"),
-                        Some(&t("Exports all installed third-party drivers to a backup folder.")),
+                        Some(&t(
+                            "Exports all installed third-party drivers to a backup folder.",
+                        )),
                         None,
                         c,
                         ctx.message(MainMsg::BackupDrivers),
@@ -1227,7 +1331,9 @@ impl MainWindow {
         device_rows.push(toggle_row(
             None,
             &t("On-screen popups (OSD)"),
-            Some(&t("Show floating pill notifications for hotkeys, power and device toggles.")),
+            Some(&t(
+                "Show floating pill notifications for hotkeys, power and device toggles.",
+            )),
             s.osd_enabled,
             true,
             c,
@@ -1236,7 +1342,9 @@ impl MainWindow {
         device_rows.push(toggle_row(
             None,
             &t("Core Isolation (VBS)"),
-            Some(&t("Turning VBS off can boost gaming FPS by 5–10%. Requires a restart.")),
+            Some(&t(
+                "Turning VBS off can boost gaming FPS by 5–10%. Requires a restart.",
+            )),
             s.vbs_enabled,
             true,
             c,
@@ -1254,7 +1362,9 @@ impl MainWindow {
             vec![
                 choice_row(
                     &t("Same as Windows"),
-                    Some(&t("Russian or Simplified Chinese when Windows uses it, otherwise English.")),
+                    Some(&t(
+                        "Russian or Simplified Chinese when Windows uses it, otherwise English.",
+                    )),
                     lang == "Auto",
                     c,
                     ctx.message(MainMsg::LangSelect("Auto")),
@@ -1578,7 +1688,9 @@ impl MainWindow {
         out.push(grouped_card(vec![action_row(
             Some("\u{E74D}"),
             &t("Uninstall"),
-            Some(&t("Removes the app with its autostart and settings. You confirm first.")),
+            Some(&t(
+                "Removes the app with its autostart and settings. You confirm first.",
+            )),
             None,
             c,
             ctx.message(MainMsg::OpenUninstall),
@@ -1587,7 +1699,11 @@ impl MainWindow {
         out
     }
 
-    pub(super) fn render_tray_customize(&self, ctx: &mut ViewContext<Self>, c: UiColors) -> Vec<View> {
+    pub(super) fn render_tray_customize(
+        &self,
+        ctx: &mut ViewContext<Self>,
+        c: UiColors,
+    ) -> Vec<View> {
         use crate::ui::tray_menu::{item_placement, TrayPlacement};
         let s = &self.snap;
 
@@ -1660,11 +1776,7 @@ impl MainWindow {
                     .padding(Thickness::xy(16.0, 10.0))
                     .content(
                         Grid::new()
-                            .columns([
-                                GridLength::Auto,
-                                GridLength::Star(1.0),
-                                GridLength::Auto,
-                            ])
+                            .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
                             .column_spacing(12.0)
                             .children((
                                 FontIcon::new()
@@ -1691,5 +1803,160 @@ impl MainWindow {
                 c,
             )]),
         ]
+    }
+}
+
+fn driver_status_title(
+    loading: bool,
+    catalog: Option<&drivers::DriverCatalogResult>,
+    last_failed: bool,
+) -> String {
+    if loading {
+        t("Checking for updates…")
+    } else if last_failed {
+        t("Update check incomplete")
+    } else if let Some(cat) = catalog {
+        let n = cat
+            .packages
+            .iter()
+            .filter(|pkg| pkg.installed_version.is_some())
+            .count();
+        if n == 0 && !cat.packages.is_empty() {
+            t("Check versions manually")
+        } else if n == 0 {
+            if cat.offering_code.is_some()
+                && cat.checked_categories > 0
+                && cat.failed_categories.is_empty()
+            {
+                t("Everything is up to date")
+            } else {
+                t("Update check incomplete")
+            }
+        } else if n == 1 {
+            t("1 update available")
+        } else {
+            let ns = n.to_string();
+            tf("{0} updates available", &[&ns])
+        }
+    } else {
+        t("Reading installed drivers…")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_pkg(name: &str) -> drivers::DriverPackage {
+        drivers::DriverPackage {
+            title: name.into(),
+            category: "Graphics".into(),
+            version: "1.0.0.1".into(),
+            installed_version: Some("1.0.0.0".into()),
+            release_date: None,
+            download_url: "https://update.platform.hihonorcloud.com/p.exe".into(),
+        }
+    }
+
+    #[test]
+    fn driver_status_title_distinguishes_incomplete_check_from_up_to_date() {
+        assert_eq!(
+            driver_status_title(true, None, false),
+            t("Checking for updates…")
+        );
+        assert_eq!(
+            driver_status_title(false, None, false),
+            t("Reading installed drivers…")
+        );
+
+        let clean = drivers::DriverCatalogResult {
+            installed: Vec::new(),
+            offering_code: Some("X".into()),
+            packages: Vec::new(),
+            checked_categories: 5,
+            failed_categories: Vec::new(),
+        };
+        assert_eq!(
+            driver_status_title(false, Some(&clean), false),
+            t("Everything is up to date")
+        );
+        let mut uncertain = clean.clone();
+        let mut unknown = dummy_pkg("Unknown");
+        unknown.installed_version = None;
+        uncertain.packages.push(unknown);
+        assert_eq!(
+            driver_status_title(false, Some(&uncertain), false),
+            t("Check versions manually")
+        );
+        uncertain.packages.push(dummy_pkg("Known"));
+        assert_eq!(
+            driver_status_title(false, Some(&uncertain), false),
+            t("1 update available")
+        );
+        // Stale cached result after failed retry must NOT say "Everything is up to date"
+        assert_eq!(
+            driver_status_title(false, Some(&clean), true),
+            t("Update check incomplete")
+        );
+
+        // Missing offering_code or 0 checked categories must NOT say "Everything is up to date"
+        let missing_offering = drivers::DriverCatalogResult {
+            installed: Vec::new(),
+            offering_code: None,
+            packages: Vec::new(),
+            checked_categories: 0,
+            failed_categories: Vec::new(),
+        };
+        assert_eq!(
+            driver_status_title(false, Some(&missing_offering), false),
+            t("Update check incomplete")
+        );
+        let zero_checked = drivers::DriverCatalogResult {
+            installed: Vec::new(),
+            offering_code: Some("X".into()),
+            packages: Vec::new(),
+            checked_categories: 0,
+            failed_categories: Vec::new(),
+        };
+        assert_eq!(
+            driver_status_title(false, Some(&zero_checked), false),
+            t("Update check incomplete")
+        );
+
+        let incomplete = drivers::DriverCatalogResult {
+            installed: Vec::new(),
+            offering_code: Some("X".into()),
+            packages: Vec::new(),
+            checked_categories: 3,
+            failed_categories: vec!["Audio".into()],
+        };
+        assert_eq!(
+            driver_status_title(false, Some(&incomplete), false),
+            t("Update check incomplete")
+        );
+
+        let one = drivers::DriverCatalogResult {
+            installed: Vec::new(),
+            offering_code: Some("X".into()),
+            packages: vec![dummy_pkg("A")],
+            checked_categories: 5,
+            failed_categories: Vec::new(),
+        };
+        assert_eq!(
+            driver_status_title(false, Some(&one), false),
+            t("1 update available")
+        );
+
+        let two = drivers::DriverCatalogResult {
+            installed: Vec::new(),
+            offering_code: Some("X".into()),
+            packages: vec![dummy_pkg("A"), dummy_pkg("B")],
+            checked_categories: 4,
+            failed_categories: vec!["Audio".into()],
+        };
+        assert_eq!(
+            driver_status_title(false, Some(&two), false),
+            tf("{0} updates available", &["2"])
+        );
     }
 }

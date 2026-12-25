@@ -245,10 +245,14 @@ pub fn set_cached_external_brightness(device_name: &str, physical_index: usize, 
 fn cached_battery_health() -> Option<win32::BatteryHealth> {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
-    static CACHE: OnceLock<Mutex<(Option<win32::BatteryHealth>, Option<Instant>)>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<(Option<win32::BatteryHealth>, Option<Instant>)>> =
+        OnceLock::new();
     let lock = CACHE.get_or_init(|| Mutex::new((None, None)));
     let mut guard = lock.lock().unwrap();
-    if guard.1.is_none_or(|at| at.elapsed() >= Duration::from_secs(600)) {
+    if guard
+        .1
+        .is_none_or(|at| at.elapsed() >= Duration::from_secs(600))
+    {
         guard.0 = win32::read_battery_health();
         guard.1 = Some(Instant::now());
     }
@@ -324,11 +328,8 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
             idle_seconds: keyboard_light::get_idle_timeout(),
             schedule_enabled: registry::read_hkcu_flag(H_SUPER_KEY, "Light.ScheduleEnabled")
                 .unwrap_or(false),
-            schedule_start_hour: registry::read_hkcu_dword(
-                H_SUPER_KEY,
-                "Light.ScheduleStartHour",
-            )
-            .unwrap_or(19),
+            schedule_start_hour: registry::read_hkcu_dword(H_SUPER_KEY, "Light.ScheduleStartHour")
+                .unwrap_or(19),
             schedule_end_hour: registry::read_hkcu_dword(H_SUPER_KEY, "Light.ScheduleEndHour")
                 .unwrap_or(7),
             schedule_level: registry::read_hkcu_string(H_SUPER_KEY, "Light.ScheduleLevel")
@@ -354,22 +355,13 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
         touchpad: TouchpadState {
             present: touchpad::is_present(),
             vibration: registry::read_hkcu_string(H_SUPER_KEY, "Touchpad.Vibration"),
-            press_sensitivity: registry::read_hkcu_string(
-                H_SUPER_KEY,
-                "Touchpad.PressSensitivity",
-            ),
-            brightness_edge: registry::read_hkcu_flag(
-                H_SUPER_KEY,
-                "Touchpad.Edge.Brightness",
-            )
-            .unwrap_or(true),
+            press_sensitivity: registry::read_hkcu_string(H_SUPER_KEY, "Touchpad.PressSensitivity"),
+            brightness_edge: registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.Edge.Brightness")
+                .unwrap_or(true),
             volume_edge: registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.Edge.Volume")
                 .unwrap_or(true),
-            knuckle_screenshot: registry::read_hkcu_flag(
-                H_SUPER_KEY,
-                "Touchpad.KnuckleScreenshot",
-            )
-            .unwrap_or(false),
+            knuckle_screenshot: registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.KnuckleScreenshot")
+                .unwrap_or(false),
             window_corners: registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.WindowCorners")
                 .unwrap_or(false),
         },
@@ -429,8 +421,7 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
             clipboard_max_items: crate::features::clipboard::max_items(),
             installed: crate::maintenance::installer::is_installed(),
             is_installed_copy: crate::maintenance::installer::is_installed_copy(),
-            update_check: registry::read_hkcu_flag(H_SUPER_KEY, "App.UpdateCheck")
-                .unwrap_or(true),
+            update_check: registry::read_hkcu_flag(H_SUPER_KEY, "App.UpdateCheck").unwrap_or(true),
             version: env!("CARGO_PKG_VERSION").to_string(),
         },
     }

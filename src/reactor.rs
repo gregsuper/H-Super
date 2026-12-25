@@ -53,7 +53,7 @@ static LAST_CTRL_ALT_V: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static LAST_PLUGGED: Mutex<Option<bool>> = Mutex::new(None);
 static LOW_BATT_NOTIFIED: Mutex<bool> = Mutex::new(false);
 static FULL_BATT_NOTIFIED: Mutex<bool> = Mutex::new(false);
-static POWER_NOTIFY: Mutex<Option<isize>> = Mutex::new(None);
+static POWER_NOTIFY: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 thread_local! {
     static APP_SENDER: RefCell<Option<LocalSender<AppMsg>>> = const { RefCell::new(None) };
@@ -63,10 +63,17 @@ thread_local! {
 pub enum AppMsg {
     ShowMain(Option<String>),
     OpenSetup(SetupMode),
+    MaintenanceExit,
     ToggleClipboard,
     TrayCmd(Key),
     Refresh,
     Exit,
+}
+
+pub fn run_uninstall_ui() {
+    if let Err(e) = App::run_application::<SetupOnlyApp>(SetupMode::Uninstall) {
+        crate::maintenance::logger::error(&format!("Uninstall UI failed: {e}"));
+    }
 }
 
 pub fn run(start_in_tray: bool) {
@@ -301,9 +308,6 @@ impl Application for HSuperApp {
         let icon_path = ensure_tray_icon_file();
         let logo_path = ensure_app_logo_file(&icon_path);
         win32::opt_out_thread_efficiency_mode(false);
-        init_win32_event_bridge();
-        apply_startup_defaults();
-
         let setup_mode = if !installer::is_installed() {
             ctx.show_window("setup");
             (SetupMode::Install, false)
@@ -311,6 +315,8 @@ impl Application for HSuperApp {
             ctx.show_window("setup");
             (SetupMode::Update, false)
         } else {
+            init_win32_event_bridge();
+            apply_startup_defaults();
             if !*start_in_tray {
                 ctx.show_window("main");
             } else {
@@ -355,6 +361,15 @@ impl Application for HSuperApp {
                 self.refresh_seq += 1;
                 ctx.show_window("main");
             }
+            AppMsg::OpenSetup(SetupMode::Uninstall) => {
+                // A separate wizard survives the graceful shutdown of the installed tray.
+                if let Err(e) = std::process::Command::new(installer::installed_exe())
+                    .arg("--uninstall-ui")
+                    .spawn()
+                {
+                    crate::maintenance::logger::error(&format!("Cannot start uninstaller: {e}"));
+                }
+            }
             AppMsg::OpenSetup(mode) => {
                 self.setup_mode = mode;
                 ctx.show_window("setup");
@@ -379,8 +394,9 @@ impl Application for HSuperApp {
                 clipboard_window::refresh_if_open();
                 crate::ui::main_window::notify_external_refresh();
             }
+            AppMsg::MaintenanceExit => fast_exit(true),
             AppMsg::Exit => {
-                fast_exit(ctx);
+                fast_exit(false);
             }
             AppMsg::TrayCmd(key) => {
                 crate::maintenance::logger::info(&format!("Tray command: {:?}", key));
@@ -486,8 +502,8 @@ impl HSuperApp {
                 charge_limit::save_chosen("Off");
             }
         } else if eq("chg_once") {
-            let cur = registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once")
-                .unwrap_or(false);
+            let cur =
+                registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false);
             let pl = win32::get_power_state().plugged_in;
             let _ = charge_limit::set_charge_once(!cur, pl);
         } else if eq("kb_off") {
@@ -518,7 +534,6 @@ impl HSuperApp {
             let _ = privileged::run_action("spatial-audio", "false", true);
         } else if let Some(hz_str) = cmd.as_str().and_then(|s| s.strip_prefix("disp_hz_")) {
             if let Ok(hz) = hz_str.parse::<u32>() {
-                let _ = display::set_auto_rate(false);
                 let _ = display::set_refresh_rate(hz);
             }
         } else if eq("disp_auto") {
@@ -551,8 +566,8 @@ impl HSuperApp {
         } else if eq("col_adobe") {
             let _ = display::set_color_mode("AdobeRGB");
         } else if eq("col_white") {
-            let cur = registry::read_hkcu_flag(registry::H_SUPER_KEY, "Color.NativeWhite")
-                .unwrap_or(false);
+            let cur = registry::read_hkcu_flag(registry::H_SUPER_KEY, "Display.NativeWhite")
+                .unwrap_or(true);
             let _ = display::set_native_white(!cur);
         } else if eq("perf_smart") {
             let _ = privileged::run_action("performance-mode", "Smart", true);
@@ -574,11 +589,7 @@ impl HSuperApp {
             _ => None,
         } {
             std::thread::spawn(move || {
-                let res = if win32::is_elevated() {
-                    crate::features::gpu_mux::apply_mode(gpu_mode)
-                } else {
-                    privileged::run_action("gpu-mode", gpu_mode, true).map(|_| gpu_mode == "Discrete")
-                };
+                let res = privileged::apply_gpu_mode(gpu_mode);
                 if let Ok(needs_reboot) = res {
                     if needs_reboot {
                         osd_window::post_popup(
@@ -594,15 +605,16 @@ impl HSuperApp {
         } else if eq("fan_turbo") {
             let next = !crate::features::cooling::read_state().fan_full;
             std::thread::spawn(move || {
-                let res = privileged::run_action(
-                    "fan-full",
-                    if next { "true" } else { "false" },
-                    true,
-                );
+                let res =
+                    privileged::run_action("fan-full", if next { "true" } else { "false" }, true);
                 if res.is_ok() {
                     osd_window::post_popup(
                         osd_window::PopupIcon::Info,
-                        t(if next { "Turbo fan on" } else { "Turbo fan off" }),
+                        t(if next {
+                            "Turbo fan on"
+                        } else {
+                            "Turbo fan off"
+                        }),
                         None,
                         None,
                     );
@@ -639,7 +651,7 @@ impl HSuperApp {
                 );
             }
         } else if eq("exit") {
-            fast_exit(ctx);
+            fast_exit(false);
         }
     }
 }
@@ -678,10 +690,13 @@ fn extract_largest_png_from_ico(ico: &[u8]) -> Option<&[u8]> {
         let size = u32::from_le_bytes(ico[entry_off + 8..entry_off + 12].try_into().ok()?) as usize;
         let offset =
             u32::from_le_bytes(ico[entry_off + 12..entry_off + 16].try_into().ok()?) as usize;
-        if offset + size <= ico.len() && size >= 8 && &ico[offset..offset + 4] == b"\x89PNG"
-            && best.is_none_or(|(bw, _)| w > bw) {
-                best = Some((w, &ico[offset..offset + size]));
-            }
+        if offset + size <= ico.len()
+            && size >= 8
+            && &ico[offset..offset + 4] == b"\x89PNG"
+            && best.is_none_or(|(bw, _)| w > bw)
+        {
+            best = Some((w, &ico[offset..offset + size]));
+        }
     }
     best.map(|(_, bytes)| bytes)
 }
@@ -707,7 +722,10 @@ fn ensure_app_logo_file(fallback_ico: &Path) -> PathBuf {
 
 fn current_tooltip() -> String {
     let p = win32::get_power_state();
-    let pct = p.percent.map(|v| format!("{v}%")).unwrap_or_else(|| "—".into());
+    let pct = p
+        .percent
+        .map(|v| format!("{v}%"))
+        .unwrap_or_else(|| "—".into());
     let chg = match registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Current")
         .or_else(|| registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen"))
         .as_deref()
@@ -725,7 +743,11 @@ fn restart_elevated(ctx: &ApplicationContext<HSuperApp>) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let exe_w: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+    let exe_w: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     let verb_w: Vec<u16> = "runas".encode_utf16().chain(Some(0)).collect();
     let h = unsafe {
         windows::Win32::UI::Shell::ShellExecuteW(
@@ -749,19 +771,26 @@ fn restart_elevated(ctx: &ApplicationContext<HSuperApp>) {
 }
 
 fn apply_startup_defaults() {
-    let seen = registry::read_hkcu_flag(registry::H_SUPER_KEY, "App.FirstRunDone")
-        .unwrap_or(false);
-    if !seen {
+    if registry::read_hkcu_flag(registry::H_SUPER_KEY, "App.FirstRunDone").is_none() {
         let _ = registry::write_hkcu_flag(registry::H_SUPER_KEY, "App.FirstRunDone", Some(true));
-        if registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen").is_none() {
-            charge_limit::save_chosen("Home");
-        }
     }
-    *LAST_PLUGGED.lock().unwrap() = Some(win32::get_power_state().plugged_in);
+    let pwr = win32::get_power_state();
+    *LAST_PLUGGED.lock().unwrap() = Some(pwr.plugged_in);
+    crate::features::power_tuning::reconcile_on_startup(pwr.plugged_in);
+    if win32::is_active_console_session() {
+        crate::features::keyboard_light::reconcile_lock_state_on_startup(
+            win32::query_session_lock_state(),
+        );
+    }
     if win32::is_elevated() {
-        if let Some(chosen) = registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen")
-        {
-            let _ = charge_limit::apply_preset(&chosen);
+        let _ = charge_limit::reconcile_charge_once(pwr.plugged_in, pwr.percent);
+        let once_still_active =
+            registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false);
+        if !once_still_active {
+            if let Some(chosen) = registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen")
+            {
+                let _ = charge_limit::apply_preset(&chosen);
+            }
         }
         // Probe hardware capabilities & restore saved cooling/OC state asynchronously (0ms startup delay)
         std::thread::spawn(|| {
@@ -824,13 +853,23 @@ fn init_win32_event_bridge() {
                 KB_HOOK.store(hook.0 as isize, Ordering::SeqCst);
             }
         }
-        let guid = windows::core::GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_ff34ff516548);
-        if let Ok(pn) = RegisterPowerSettingNotification(
-            windows::Win32::Foundation::HANDLE(hwnd.0),
-            &guid,
-            windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE,
-        ) {
-            *POWER_NOTIFY.lock().unwrap() = Some(pn.0);
+        let power_guids = [
+            // GUID_ACDC_POWER_SOURCE
+            windows::core::GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_ff34ff516548),
+            // GUID_POWERSCHEME_PERSONALITY (triggers WM_POWERBROADCAST on power plan switches)
+            windows::core::GUID::from_u128(0x245d8541_3943_4422_b025_13a784f679b7),
+        ];
+        {
+            let mut handles = POWER_NOTIFY.lock().unwrap();
+            for guid in &power_guids {
+                if let Ok(pn) = RegisterPowerSettingNotification(
+                    windows::Win32::Foundation::HANDLE(hwnd.0),
+                    guid,
+                    windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE,
+                ) {
+                    handles.push(pn.0);
+                }
+            }
         }
         // Register for Win+L lock/unlock notifications (WM_WTSSESSION_CHANGE)
         if let Ok(wts) = windows::Win32::System::LibraryLoader::LoadLibraryW(w!("wtsapi32.dll")) {
@@ -848,7 +887,12 @@ fn init_win32_event_bridge() {
 
     let hwnd_raw = hwnd.0 as isize;
     win32::wait_for_show_event("Local\\HSuperShow", move || unsafe {
-        let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_SHOW_MAIN, WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(
+            HWND(hwnd_raw as *mut _),
+            WM_APP_SHOW_MAIN,
+            WPARAM(0),
+            LPARAM(0),
+        );
     });
     win32::wait_for_show_event("Local\\HSuperQuit", move || unsafe {
         let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_QUIT, WPARAM(0), LPARAM(0));
@@ -873,7 +917,12 @@ fn init_win32_event_bridge() {
     });
 
     hotkeys::start_bios_key_listener(move || unsafe {
-        let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_REFRESH, WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(
+            HWND(hwnd_raw as *mut _),
+            WM_APP_REFRESH,
+            WPARAM(0),
+            LPARAM(0),
+        );
     });
     crate::features::custom_binds::register_hook_sync(move || unsafe {
         let _ = PostMessageW(
@@ -916,7 +965,10 @@ fn init_win32_event_bridge() {
     crate::features::app_profiles::start_watcher();
 }
 
-fn fast_exit(_ctx: &ApplicationContext<HSuperApp>) {
+fn fast_exit(maintenance: bool) {
+    if !crate::features::app_profiles::prepare_for_exit(maintenance) {
+        return;
+    }
     crate::maintenance::logger::info("Exiting H-Super");
     crate::features::metrics::stop_recording();
     // Immediately unregister Win32 tray icon, hotkey, keyboard hook, clipboard listener & power notify
@@ -961,6 +1013,11 @@ fn check_battery_alerts() {
         let charge_once =
             registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false);
         if charge_once && pct >= 100 {
+            if let Ok(Some(charge_limit::ChargeOnceRestoreReason::ReachedFull)) =
+                charge_limit::reconcile_charge_once(true, Some(pct))
+            {
+                notify_refresh();
+            }
             let mut full_flag = FULL_BATT_NOTIFIED.lock().unwrap();
             if !*full_flag {
                 *full_flag = true;
@@ -1006,11 +1063,22 @@ fn on_system_resume() {
         }
         *g = Some(std::time::Instant::now());
     }
-    crate::maintenance::logger::info("System resumed from sleep; restoring saved hardware settings");
+    crate::maintenance::logger::info(
+        "System resumed from sleep; restoring saved hardware settings",
+    );
     std::thread::spawn(|| {
         // Wait briefly for EC, display and GPU drivers to settle after resume
         std::thread::sleep(std::time::Duration::from_millis(2500));
         if win32::is_elevated() {
+            let pwr = win32::get_power_state();
+            let _ = charge_limit::reconcile_charge_once(pwr.plugged_in, pwr.percent);
+            if !registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false) {
+                if let Some(chosen) =
+                    registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen")
+                {
+                    let _ = charge_limit::apply_preset(&chosen);
+                }
+            }
             crate::features::cooling::apply_startup();
             crate::features::gpu_oc::apply_startup();
             if crate::features::keyboard_light::is_supported() {
@@ -1020,7 +1088,7 @@ fn on_system_resume() {
                     if crate::features::keyboard_light::read_effective_mode().as_deref()
                         != Some(chosen.as_str())
                     {
-                        let _ = crate::features::keyboard_light::apply_mode(&chosen);
+                        let _ = crate::features::keyboard_light::apply_scheduled_mode(&chosen);
                     }
                 }
             }
@@ -1037,38 +1105,19 @@ fn on_power_change() {
     if !win32::is_active_console_session() {
         return;
     }
+    crate::features::power_tuning::reconcile_if_scheme_changed();
     let p = win32::get_power_state();
     let mut last = LAST_PLUGGED.lock().unwrap();
     if *last != Some(p.plugged_in) {
         *last = Some(p.plugged_in);
         drop(last);
-        if registry::read_hkcu_flag(registry::H_SUPER_KEY, "Display.AutoRate").unwrap_or(false)
-        {
-            display::apply_auto_rate_now(true);
-        }
+        crate::features::app_profiles::on_display_power_change();
         crate::features::gpu_mux::on_power_change(p.plugged_in);
         crate::features::power_tuning::handle_power_source_change(p.plugged_in);
-        if registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false) {
-            if p.plugged_in {
-                let _ = registry::write_hkcu_flag(
-                    registry::H_SUPER_KEY,
-                    "Charge.OnceSawCharger",
-                    Some(true),
-                );
-            } else if registry::read_hkcu_flag(
-                registry::H_SUPER_KEY,
-                "Charge.OnceSawCharger",
-            )
-            .unwrap_or(false)
-                && win32::is_elevated()
-            {
-                let _ = charge_limit::set_charge_once(false, false);
-            }
+        if let Ok(Some(_)) = charge_limit::reconcile_charge_once(p.plugged_in, p.percent) {
+            notify_refresh();
         }
-        let pct_str = p
-            .percent
-            .map(|v| format!(" · {v}%"))
-            .unwrap_or_default();
+        let pct_str = p.percent.map(|v| format!(" · {v}%")).unwrap_or_default();
         let hz_str = win32::get_built_in_display_info()
             .and_then(|i| i.current_hz)
             .map(|hz| {
@@ -1083,9 +1132,7 @@ fn on_power_change() {
                 100
             } else {
                 match registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Current")
-                    .or_else(|| {
-                        registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen")
-                    })
+                    .or_else(|| registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen"))
                     .as_deref()
                 {
                     Some("Home") => 70,
@@ -1100,8 +1147,7 @@ fn on_power_change() {
             ) {
                 let rate_mw = watts.abs() * 1000.0;
                 if cur_pct < target_pct && rate_mw >= 1000.0 && bh.full_mwh > 0 {
-                    let rem_mwh =
-                        (bh.full_mwh as f64) * ((target_pct - cur_pct) as f64 / 100.0);
+                    let rem_mwh = (bh.full_mwh as f64) * ((target_pct - cur_pct) as f64 / 100.0);
                     let total_mins = ((rem_mwh / rate_mw) * 60.0).round() as u32;
                     let target_s = target_pct.to_string();
                     if total_mins >= 60 {
@@ -1185,7 +1231,7 @@ unsafe extern "system" fn bridge_wnd_proc(
             LRESULT(0)
         }
         WM_APP_QUIT => {
-            send_app(AppMsg::Exit);
+            send_app(AppMsg::MaintenanceExit);
             LRESULT(0)
         }
         WM_APP_SYNC_KB_HOOK => {
@@ -1284,6 +1330,10 @@ unsafe extern "system" fn bridge_wnd_proc(
         }
         WM_TIMER if wparam.0 == TIMER_SCHEDULE => {
             if win32::is_active_console_session() {
+                crate::features::keyboard_light::retry_lock_if_needed();
+                crate::features::power_tuning::retry_auto_saver_if_needed();
+                crate::features::app_profiles::retry_failed_restores();
+                crate::features::power_tuning::reconcile_if_scheme_changed();
                 if schedule::tick() {
                     send_app(AppMsg::Refresh);
                 }
@@ -1299,7 +1349,7 @@ unsafe extern "system" fn bridge_wnd_proc(
             if hook_raw != 0 {
                 let _ = UnhookWindowsHookEx(HHOOK(hook_raw as *mut _));
             }
-            if let Some(pn) = POWER_NOTIFY.lock().unwrap().take() {
+            for pn in POWER_NOTIFY.lock().unwrap().drain(..) {
                 let _ = UnregisterPowerSettingNotification(HPOWERNOTIFY(pn));
             }
             LRESULT(0)
@@ -1315,8 +1365,7 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
         if !crate::features::custom_binds::is_capturing() {
             let down = |vk: i32| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
             let any_ctrl = down(0x11) || down(0xA2) || down(0xA3);
-            let other_ctrl =
-                (kb.vkCode == 0xA2 && down(0xA3)) || (kb.vkCode == 0xA3 && down(0xA2));
+            let other_ctrl = (kb.vkCode == 0xA2 && down(0xA3)) || (kb.vkCode == 0xA3 && down(0xA2));
             let shift_or_alt = down(0x10) || down(0x12);
             let target_down = down(kb.vkCode as i32);
             let d = crate::features::win_key_lock::process_ll_event(
@@ -1472,7 +1521,10 @@ impl Component for KeepAliveWindow {
     type Message = KeepAliveMsg;
 
     fn create(_input: &bool, ctx: &ComponentContext<Self>) -> Self {
-        let t = ctx.set_timeout(std::time::Duration::from_millis(16), KeepAliveMsg::HideTick(1));
+        let t = ctx.set_timeout(
+            std::time::Duration::from_millis(16),
+            KeepAliveMsg::HideTick(1),
+        );
         Self {
             hide_timer: Some(t),
             closed_requested: false,

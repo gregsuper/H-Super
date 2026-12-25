@@ -103,16 +103,17 @@ pub fn run() -> i32 {
         ))
     });
 
-    check("Built-in display", &|| {
-        match win32::get_built_in_display_info() {
+    check(
+        "Built-in display",
+        &|| match win32::get_built_in_display_info() {
             Some(d) => Ok(format!(
                 "{} Hz (available {:?})",
                 d.current_hz.unwrap_or(0),
                 d.available_hz
             )),
             None => Ok("no built-in panel detected".into()),
-        }
-    });
+        },
+    );
 
     check("i18n tables", &|| {
         let lang = i18n::resolved_lang();
@@ -165,7 +166,9 @@ pub fn run() -> i32 {
     check("Process memory", &|| {
         win32::trim_working_set();
         let (priv_mb, ws_mb) = read_memory_mb()?;
-        Ok(format!("{priv_mb:.1} MB private, {ws_mb:.1} MB working set"))
+        Ok(format!(
+            "{priv_mb:.1} MB private, {ws_mb:.1} MB working set"
+        ))
     });
 
     let summary = if failed == 0 {
@@ -177,5 +180,9 @@ pub fn run() -> i32 {
     let _ = writeln!(report, "{summary}");
     print!("{report}");
 
-    if failed == 0 { 0 } else { 1 }
+    if failed == 0 {
+        0
+    } else {
+        1
+    }
 }

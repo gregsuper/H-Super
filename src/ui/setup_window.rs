@@ -68,14 +68,14 @@ impl Component for SetupWindow {
 
     fn create(input: &SetupInput, _ctx: &ComponentContext<Self>) -> Self {
         win32::set_efficiency_mode(false);
-        let disable_oem = if input.mode == SetupMode::Update {
-            crate::features::pc_manager_compat::read_mode() == "full"
-        } else {
-            true
-        };
+        let (start_with_windows, recommended, disable_oem) = initial_setup_flags(
+            input.mode,
+            crate::maintenance::autostart::is_enabled(),
+            &crate::features::pc_manager_compat::read_mode(),
+        );
         Self {
-            start_with_windows: true,
-            recommended: true,
+            start_with_windows,
+            recommended,
             disable_oem,
             keep_settings: false,
             reset_charge: false,
@@ -96,11 +96,7 @@ impl Component for SetupWindow {
                 if self.working {
                     return;
                 }
-                if ctx.input().mode == SetupMode::Uninstall && self.done_message.is_none() {
-                    let _ = ctx.close_window();
-                } else {
-                    ctx.input().on_exit.call(());
-                }
+                ctx.input().on_exit.call(());
             }
             SetupMsg::RunPrimary => {
                 if self.working || self.done_message.is_some() {
@@ -124,15 +120,19 @@ impl Component for SetupWindow {
                             if win32::is_elevated() {
                                 installer::install_local(start, rec, disable_oem)
                             } else {
-                                win32::run_elevated_self(&format!("--install {s},{r},{d}")).and_then(
-                                    |code| {
+                                win32::run_elevated_self(&format!("--install {s},{r},{d}"))
+                                    .and_then(|code| {
                                         if code == 0 {
                                             Ok(())
                                         } else {
-                                            Err(format!("Installer exited with code {code}"))
+                                            Err(format!(
+                                                "Installer exited with code {code}. See {}",
+                                                installer::install_dir()
+                                                    .join("Logs/HSuper.log")
+                                                    .display()
+                                            ))
                                         }
-                                    },
-                                )
+                                    })
                             }
                         }
                         SetupMode::Uninstall => {
@@ -146,7 +146,12 @@ impl Component for SetupWindow {
                                         if code == 0 {
                                             Ok(())
                                         } else {
-                                            Err(format!("Uninstaller exited with code {code}"))
+                                            Err(format!(
+                                                "Uninstaller exited with code {code}. See {}",
+                                                installer::install_dir()
+                                                    .join("Logs/HSuper.log")
+                                                    .display()
+                                            ))
                                         }
                                     },
                                 )
@@ -170,7 +175,7 @@ impl Component for SetupWindow {
                                 &["H-Super"],
                             ),
                             SetupMode::Uninstall => tf(
-                                "{0} is removed. You can go back to HONOR PC Manager. OSD service has been enabled automatically.",
+                                "{0} removal is scheduled. Close this window to finish. Backups are preserved.",
                                 &["H-Super"],
                             ),
                         };
@@ -185,19 +190,49 @@ impl Component for SetupWindow {
     fn view(&self, input: &SetupInput, ctx: &mut ViewContext<Self>) -> View {
         let (_, backdrop, dark) = read_appearance();
         let secondary_brush = if dark {
-            Brush::Solid(Color { a: 255, r: 0xC5, g: 0xC5, b: 0xC5 })
+            Brush::Solid(Color {
+                a: 255,
+                r: 0xC5,
+                g: 0xC5,
+                b: 0xC5,
+            })
         } else {
-            Brush::Solid(Color { a: 255, r: 0x5D, g: 0x5D, b: 0x5D })
+            Brush::Solid(Color {
+                a: 255,
+                r: 0x5D,
+                g: 0x5D,
+                b: 0x5D,
+            })
         };
         let tertiary_brush = if dark {
-            Brush::Solid(Color { a: 255, r: 0x9A, g: 0x9A, b: 0x9A })
+            Brush::Solid(Color {
+                a: 255,
+                r: 0x9A,
+                g: 0x9A,
+                b: 0x9A,
+            })
         } else {
-            Brush::Solid(Color { a: 255, r: 0x76, g: 0x76, b: 0x76 })
+            Brush::Solid(Color {
+                a: 255,
+                r: 0x76,
+                g: 0x76,
+                b: 0x76,
+            })
         };
         let divider_brush = if dark {
-            Brush::Solid(Color { a: 255, r: 0x3A, g: 0x3A, b: 0x3A })
+            Brush::Solid(Color {
+                a: 255,
+                r: 0x3A,
+                g: 0x3A,
+                b: 0x3A,
+            })
         } else {
-            Brush::Solid(Color { a: 255, r: 0xE0, g: 0xE0, b: 0xE0 })
+            Brush::Solid(Color {
+                a: 255,
+                r: 0xE0,
+                g: 0xE0,
+                b: 0xE0,
+            })
         };
 
         let h = match input.mode {
@@ -214,7 +249,11 @@ impl Component for SetupWindow {
                     "none" => SystemBackdrop::None,
                     _ => SystemBackdrop::Mica,
                 })
-                .theme(if dark { WindowTheme::Dark } else { WindowTheme::Light })
+                .theme(if dark {
+                    WindowTheme::Dark
+                } else {
+                    WindowTheme::Light
+                })
                 .maximizable(false)
                 .initial_placement(crate::ui::osd_window::centered_placement(560.0, h))
                 .constraints(WindowConstraints {
@@ -226,7 +265,9 @@ impl Component for SetupWindow {
 
         let in_progress_or_done = self.working || self.done_message.is_some();
 
-        let (title, subtitle, primary_label) = if in_progress_or_done && input.mode != SetupMode::Uninstall {
+        let (title, subtitle, primary_label) = if in_progress_or_done
+            && input.mode != SetupMode::Uninstall
+        {
             (
                 tf("Installing {0}", &["H-Super"]),
                 t("This takes a few seconds."),
@@ -246,7 +287,7 @@ impl Component for SetupWindow {
                 ),
                 SetupMode::Uninstall => (
                     tf("Uninstall {0}", &["H-Super"]),
-                    t("Removes the app, its autostart and its Start menu entry. BIOS settings stay as they are, unless you turn off the charge limit below."),
+                    t("Temporary profiles will be restored before removal. A one-time full charge will end."),
                     t("Uninstall"),
                 ),
             }
@@ -354,7 +395,7 @@ impl Component for SetupWindow {
                     top_items.push(grouped_card(vec![
                         setup_toggle_row(
                             &t("Keep my settings"),
-                            &t("For installing again later. Off removes everything the app saved."),
+                            &t("Keep preferences for reinstalling. Backups and logs stay on disk either way."),
                             self.keep_settings,
                             true,
                             secondary_brush,
@@ -532,4 +573,42 @@ fn setup_toggle_row(
                 )),
         )
         .into()
+}
+
+fn initial_setup_flags(
+    mode: SetupMode,
+    autostart_enabled: bool,
+    compat_mode: &str,
+) -> (bool, bool, bool) {
+    let is_update = mode == SetupMode::Update;
+    let disable_oem = if is_update {
+        compat_mode == "full"
+    } else {
+        true
+    };
+    let start_with_windows = if is_update { autostart_enabled } else { true };
+    (start_with_windows, !is_update, disable_oem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_install_and_update_wizard_defaults_safely() {
+        // Fresh install: autostart on, recommended on, disable_oem on by default
+        assert_eq!(
+            initial_setup_flags(SetupMode::Install, false, "auto"),
+            (true, true, true)
+        );
+        // Update preserves user's autostart & compatibility mode and skips recommended defaults
+        assert_eq!(
+            initial_setup_flags(SetupMode::Update, false, "auto"),
+            (false, false, false)
+        );
+        assert_eq!(
+            initial_setup_flags(SetupMode::Update, true, "full"),
+            (true, false, true)
+        );
+    }
 }

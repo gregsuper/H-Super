@@ -130,8 +130,12 @@ pub fn read_state() -> CoolingState {
 
 /// Starts or stops fan dust cleaning (`HNSDK_SetFanClean`: BIOS WMI `02 02 2D <0|1>`).
 pub fn set_fan_clean(enable: bool) -> Result<(), String> {
-    bios::run(bios::command(0x02, 0x02, &[0x2D, if enable { 1 } else { 0 }]))
-        .map_err(|e| e.to_string())?;
+    bios::run(bios::command(
+        0x02,
+        0x02,
+        &[0x2D, if enable { 1 } else { 0 }],
+    ))
+    .map_err(|e| e.to_string())?;
     let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Cooling.FanClean", Some(enable));
     Ok(())
 }
@@ -146,8 +150,7 @@ pub fn set_fan_full(enable: bool) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Cooling.FanFull", Some(enable));
     // When turning Turbo off, restore custom curve if it was previously enabled
-    if !enable && registry::read_hkcu_flag(H_SUPER_KEY, "Cooling.CustomCurve").unwrap_or(false)
-    {
+    if !enable && registry::read_hkcu_flag(H_SUPER_KEY, "Cooling.CustomCurve").unwrap_or(false) {
         let st = read_state();
         let _ = write_curve_to_bios(0, st.curve_cpu);
         let _ = write_curve_to_bios(1, st.curve_gpu);
@@ -260,7 +263,10 @@ mod tests {
         assert_eq!(sanitize_curve(dangerous), MIN_CURVE);
 
         let non_mono = [50, 20, 30, 40, 40, 50, 60, 70, 80, 90];
-        assert_eq!(sanitize_curve(non_mono), [50, 50, 50, 50, 50, 50, 60, 70, 80, 90]);
+        assert_eq!(
+            sanitize_curve(non_mono),
+            [50, 50, 50, 50, 50, 50, 60, 70, 80, 90]
+        );
 
         let over_100 = [120, 150, 200, 255, 100, 100, 100, 100, 100, 100];
         assert_eq!(sanitize_curve(over_100), [100; 10]);
@@ -282,7 +288,10 @@ mod tests {
         let s = format_curve(&COOL_CURVE);
         assert_eq!(parse_curve(&s), Some(COOL_CURVE));
         // Whitespace and safety clamping during parse
-        assert_eq!(parse_curve(" 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 "), Some(MIN_CURVE));
+        assert_eq!(
+            parse_curve(" 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 "),
+            Some(MIN_CURVE)
+        );
         // Wrong length or invalid tokens
         assert_eq!(parse_curve("10,20,30"), None);
         assert_eq!(parse_curve("10,20,30,40,50,60,70,80,90,100,100"), None);

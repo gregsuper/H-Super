@@ -1,8 +1,6 @@
-use crate::native::registry::{self, H_SUPER_KEY};
 use crate::hardware::bios;
-use crate::native::registry::{
-    has_hklm_key, read_hklm_dword, write_hklm_dword,
-};
+use crate::native::registry::{self, H_SUPER_KEY};
+use crate::native::registry::{has_hklm_key, read_hklm_dword, write_hklm_dword};
 use crate::native::win32;
 
 const CAMERA_KEYS: &[&str] = &[
@@ -110,7 +108,8 @@ pub fn toggle_mic_mute() -> Result<bool, String> {
 }
 
 pub fn set_mic_led(muted: bool) -> Result<(), String> {
-    bios::run(bios::command(0x04, 0x0B, &[if muted { 1 } else { 0 }])).map_err(|e| e.to_string())?;
+    bios::run(bios::command(0x04, 0x0B, &[if muted { 1 } else { 0 }]))
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -121,8 +120,7 @@ pub fn is_touchscreen_supported() -> bool {
     *SUPPORTED.get_or_init(|| {
         // NID_INTEGRATED_TOUCH = 0x01
         let flags = unsafe { GetSystemMetrics(SM_DIGITIZER) };
-        (flags & 0x01) != 0
-            || registry::read_hkcu_flag(H_SUPER_KEY, "Touchscreen.Off").is_some()
+        (flags & 0x01) != 0 || registry::read_hkcu_flag(H_SUPER_KEY, "Touchscreen.Off").is_some()
     })
 }
 
@@ -134,7 +132,11 @@ pub fn set_touchscreen_disabled(disabled: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // Uses pnputil on known touch collection; full CfgMgr enumeration can match HIDClass touchscreen
-    let action = if disabled { "/disable-device" } else { "/enable-device" };
+    let action = if disabled {
+        "/disable-device"
+    } else {
+        "/enable-device"
+    };
     let out = std::process::Command::new("pnputil.exe")
         .args(["/enum-devices", "/class", "HIDClass", "/connected"])
         .creation_flags(CREATE_NO_WINDOW)
@@ -184,7 +186,6 @@ pub fn read_gpu_mux_status() -> GpuMuxStatus {
 pub fn set_gpu_bios_mode(mode: &str) -> Result<(), String> {
     crate::features::gpu_mux::apply_mode(mode).map(|_| ())
 }
-
 
 const PTP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad";
 const VBS_KEY: &str = r"SYSTEM\CurrentControlSet\Control\DeviceGuard";
@@ -239,11 +240,7 @@ fn set_touchpad_pnp(enabled: bool) -> Result<(), String> {
 
 pub fn set_touchpad_enabled(enabled: bool) -> Result<(), String> {
     // Primary: hardware toggle via BIOS (`02 10 <0|1>`, HNSDK_SetTouchpadState)
-    let bios_res = bios::run(bios::command(
-        0x02,
-        0x10,
-        &[if enabled { 1 } else { 0 }],
-    ));
+    let bios_res = bios::run(bios::command(0x02, 0x10, &[if enabled { 1 } else { 0 }]));
     let res = match bios_res {
         Ok(_) => {
             let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Touchpad.PnpDisabled", None);
@@ -339,7 +336,9 @@ fn is_external_mouse_path(upper_path: &str) -> bool {
     if upper_path.contains("#ROOT#") || upper_path.starts_with(r"\\?\ROOT#") {
         return false;
     }
-    for builtin in ["VEN_", "ACPI", "PNP", "FT3538", "FTSC", "ELAN", "SYNA", "GXTP", "MSFT0001"] {
+    for builtin in [
+        "VEN_", "ACPI", "PNP", "FT3538", "FTSC", "ELAN", "SYNA", "GXTP", "MSFT0001",
+    ] {
         if upper_path.contains(builtin) {
             return false;
         }
@@ -504,7 +503,11 @@ fn query_wifi_enabled_native() -> Option<bool> {
             }
         }
         free_tbl(tbl);
-        if found { Some(any_up) } else { None }
+        if found {
+            Some(any_up)
+        } else {
+            None
+        }
     }
 }
 
@@ -617,9 +620,13 @@ mod tests {
 
     #[test]
     fn classifies_external_mice_and_ignores_builtin_touchpads() {
-        assert!(is_external_mouse_path(r"\\?\HID#VID_046D&PID_C548&MI_01#7&1234"));
+        assert!(is_external_mouse_path(
+            r"\\?\HID#VID_046D&PID_C548&MI_01#7&1234"
+        ));
         assert!(is_external_mouse_path(r"\\?\HID#BTHENUM#DEV_001122334455"));
-        assert!(is_external_mouse_path(r"\\?\HID#BTHLEDEVICE#{00001812-0000-1000}"));
+        assert!(is_external_mouse_path(
+            r"\\?\HID#BTHLEDEVICE#{00001812-0000-1000}"
+        ));
         assert!(!is_external_mouse_path(r"\\?\ROOT#RDP_MOU#0000"));
         assert!(!is_external_mouse_path(r"\\?\HID#VEN_GXTP&DEV_7863&COL01"));
         assert!(!is_external_mouse_path(r"\\?\HID#ELAN0678&COL02"));

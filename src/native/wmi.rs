@@ -53,8 +53,9 @@ impl Drop for ComGuard {
 }
 
 fn connect(scope: &str) -> Result<IWbemServices, String> {
-    let locator: IWbemLocator = unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }
-        .map_err(|e| format!("WbemLocator failed: {e}"))?;
+    let locator: IWbemLocator =
+        unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("WbemLocator failed: {e}"))?;
     let clean_scope = scope.strip_prefix(r"\\.\").unwrap_or(scope);
     let bstr_scope = BSTR::from(clean_scope);
     let services = unsafe {
@@ -141,12 +142,24 @@ impl OemWmiSession {
 
         let class_name = BSTR::from("OemWMIMethod");
         let mut class_obj: Option<IWbemClassObject> = None;
-        unsafe { services.GetObject(&class_name, Default::default(), None, Some(&mut class_obj), None) }
-            .map_err(|e| format!("GetObject(OemWMIMethod) failed: {e}"))?;
-        let class_obj = class_obj.ok_or_else(|| "OemWMIMethod class object was null".to_string())?;
+        unsafe {
+            services.GetObject(
+                &class_name,
+                Default::default(),
+                None,
+                Some(&mut class_obj),
+                None,
+            )
+        }
+        .map_err(|e| format!("GetObject(OemWMIMethod) failed: {e}"))?;
+        let class_obj =
+            class_obj.ok_or_else(|| "OemWMIMethod class object was null".to_string())?;
 
         let method_name = BSTR::from("OemWMIfun");
-        let method_wide: Vec<u16> = "OemWMIfun".encode_utf16().chain(std::iter::once(0)).collect();
+        let method_wide: Vec<u16> = "OemWMIfun"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         let mut in_sig: Option<IWbemClassObject> = None;
         unsafe { class_obj.GetMethod(PCWSTR(method_wide.as_ptr()), 0, &mut in_sig, null_mut()) }
             .map_err(|e| format!("GetMethod(OemWMIfun) failed: {e}"))?;
@@ -403,9 +416,15 @@ pub fn query_battery_watts() -> Option<f64> {
     let _com = ComGuard::init_mta().ok()?;
     let services = connect(r"root\wmi").ok()?;
     let wql = BSTR::from("WQL");
-    let query = BSTR::from("SELECT ChargeRate, DischargeRate, Charging, Discharging FROM BatteryStatus");
+    let query =
+        BSTR::from("SELECT ChargeRate, DischargeRate, Charging, Discharging FROM BatteryStatus");
     let enumerator = unsafe {
-        services.ExecQuery(&wql, &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None)
+        services.ExecQuery(
+            &wql,
+            &query,
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+            None,
+        )
     }
     .ok()?;
 
@@ -495,7 +514,9 @@ fn put_bytes_prop(obj: &IWbemClassObject, name: &str, bytes: &[u8]) -> Result<()
     let mut raw_ptr: *mut std::ffi::c_void = null_mut();
     let hr = unsafe { SafeArrayAccessData(sa, &mut raw_ptr) };
     if hr.is_err() || raw_ptr.is_null() {
-        unsafe { let _ = SafeArrayDestroy(sa); }
+        unsafe {
+            let _ = SafeArrayDestroy(sa);
+        }
         return Err(format!("SafeArrayAccessData failed: {hr:?}"));
     }
     unsafe {
@@ -568,7 +589,10 @@ pub fn read_display_brightness() -> Option<u8> {
         return None;
     }
     let obj = objects[0].as_ref()?;
-    let wname: Vec<u16> = "CurrentBrightness".encode_utf16().chain(std::iter::once(0)).collect();
+    let wname: Vec<u16> = "CurrentBrightness"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut var = VARIANT::new();
     if unsafe { obj.Get(PCWSTR(wname.as_ptr()), 0, &mut var, None, None) }.is_err() {
         return None;
@@ -610,7 +634,10 @@ pub fn set_display_brightness(percent: u8) -> Result<(), String> {
     let obj = objects[0]
         .as_ref()
         .ok_or_else(|| "Empty brightness method instance".to_string())?;
-    let wrel: Vec<u16> = "__RELPATH".encode_utf16().chain(std::iter::once(0)).collect();
+    let wrel: Vec<u16> = "__RELPATH"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut rel_var = VARIANT::new();
     unsafe { obj.Get(PCWSTR(wrel.as_ptr()), 0, &mut rel_var, None, None) }
         .map_err(|e| format!("Failed to read __RELPATH: {e}"))?;
@@ -628,8 +655,12 @@ pub fn set_display_brightness(percent: u8) -> Result<(), String> {
             )
             .map_err(|e| format!("GetObject(WmiMonitorBrightnessMethods) failed: {e}"))?;
     }
-    let class_obj = class_obj.ok_or_else(|| "Missing WmiMonitorBrightnessMethods class".to_string())?;
-    let wmethod: Vec<u16> = "WmiSetBrightness".encode_utf16().chain(std::iter::once(0)).collect();
+    let class_obj =
+        class_obj.ok_or_else(|| "Missing WmiMonitorBrightnessMethods class".to_string())?;
+    let wmethod: Vec<u16> = "WmiSetBrightness"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut in_sig: Option<IWbemClassObject> = None;
     unsafe {
         class_obj
@@ -637,11 +668,14 @@ pub fn set_display_brightness(percent: u8) -> Result<(), String> {
             .map_err(|e| format!("GetMethod(WmiSetBrightness) failed: {e}"))?;
     }
     let in_sig = in_sig.ok_or_else(|| "Missing WmiSetBrightness signature".to_string())?;
-    let in_inst = unsafe { in_sig.SpawnInstance(0) }
-        .map_err(|e| format!("SpawnInstance failed: {e}"))?;
+    let in_inst =
+        unsafe { in_sig.SpawnInstance(0) }.map_err(|e| format!("SpawnInstance failed: {e}"))?;
 
     let w_timeout: Vec<u16> = "Timeout".encode_utf16().chain(std::iter::once(0)).collect();
-    let w_bright: Vec<u16> = "Brightness".encode_utf16().chain(std::iter::once(0)).collect();
+    let w_bright: Vec<u16> = "Brightness"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let v_timeout = VARIANT::from(0u32);
     let v_bright = VARIANT::from(percent.min(100));
     unsafe {

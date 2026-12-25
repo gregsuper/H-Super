@@ -92,7 +92,8 @@ pub fn resume_if_needed() {
                 return;
             }
             StoredUntil::Active(utc) => {
-                let mins = registry::read_hkcu_dword(H_SUPER_KEY, "Awake.Minutes").filter(|&m| m > 0);
+                let mins =
+                    registry::read_hkcu_dword(H_SUPER_KEY, "Awake.Minutes").filter(|&m| m > 0);
                 begin_until(Some(utc), false, mins);
                 return;
             }
@@ -238,14 +239,26 @@ mod tests {
         let future = now + Duration::minutes(30);
         let past = now - Duration::minutes(5);
 
-        assert_eq!(parse_stored_until(UNTIL_TURNED_OFF, now), StoredUntil::Forever);
+        assert_eq!(
+            parse_stored_until(UNTIL_TURNED_OFF, now),
+            StoredUntil::Forever
+        );
         assert_eq!(
             parse_stored_until(&future.to_rfc3339(), now),
             StoredUntil::Active(future)
         );
-        assert_eq!(parse_stored_until(&past.to_rfc3339(), now), StoredUntil::Expired);
-        assert_eq!(parse_stored_until(&now.to_rfc3339(), now), StoredUntil::Expired);
-        assert_eq!(parse_stored_until("not-a-timestamp", now), StoredUntil::Expired);
+        assert_eq!(
+            parse_stored_until(&past.to_rfc3339(), now),
+            StoredUntil::Expired
+        );
+        assert_eq!(
+            parse_stored_until(&now.to_rfc3339(), now),
+            StoredUntil::Expired
+        );
+        assert_eq!(
+            parse_stored_until("not-a-timestamp", now),
+            StoredUntil::Expired
+        );
     }
 
     #[test]

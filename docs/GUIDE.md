@@ -17,7 +17,7 @@
   - **Live NVML readout**: Real-time GPU power draw (W) and graphics clock (MHz).
   - **NVAPI controls**: Core/Memory clock offsets (clamped to safe ranges), global FPS cap, and NVIDIA power management mode.
   - **Power and temperature limits** follow the Hunter Camp configuration for the detected laptop GPU. The RTX 5060 and 5070 Laptop range is 60–100 W for GPU and 30–140 W for CPU. For the RTX 5070 Ti Laptop it is 60–115 W and 30–160 W. Both use 75–87°C for the GPU temperature limit. These are control ranges, not recommended settings.
-  - Controls require elevated access, an HONOR platform with a detected GPU MUX, one recognized NVIDIA laptop GPU and confirmation that the GPU is enabled. If the checks fail, no power limits are written. A saved value above the detected maximum is capped for display. Opening the page does not apply it.
+  - Controls require elevated access, an HONOR platform with a detected GPU MUX and BIOS Custom Mode support (`02 19`), one recognized NVIDIA laptop GPU, and confirmation that the GPU is present. On models whose BIOS omits `02 19` / `03 17` (such as `DRB-P` BIOS `3.04`), this card displays **"Not supported by this laptop's BIOS."** without attempting writes. When supported, saved values above the detected maximum are capped for display, and opening the page does not apply them.
 - **Cooling**:
   - **Custom fan curves** (CPU & GPU) with safe presets and monotonic curve validation (dimmed if BIOS does not support custom curves).
   - **Full-speed cooling**, **Fan dust cleaning** (auto-dimmed when unsupported by BIOS `02 08[5]`), and **Fan noise diagnostics** with 1-click fixes.
@@ -43,7 +43,9 @@
   - Keep the system (and optionally the screen) awake for 30 min–4 hours or indefinitely, plus Remote mode (awake with screen off / lid closed).
 - **Clipboard (`Ctrl+Alt+V`)**:
   - Custom native Direct2D slide-out sidebar storing both **text and images** (decodes DIB bitmaps into crisp thumbnails with automatic deduplication, bounded memory cache, and one-click restore).
-- **Drivers**: Check official HONOR / HUAWEI driver & BIOS updates with live download progress, automatic nested `.zip` unpacking, and an explicit confirmation card (digital signature status, BIOS charger warning, or `.inf` count) before launching an installer or installing `.inf` packages via `pnputil`; also supports full driver backup and restore.
+- **Drivers**: On HONOR laptops, check official driver & BIOS updates with live download progress, automatic nested `.zip` unpacking, and an explicit confirmation card (digital signature status, BIOS charger warning, or `.inf` count) before launching an installer or installing `.inf` packages via `pnputil`; also supports full driver backup and restore. On HUAWEI MateBook models, opens the official HUAWEI Support website.
+  - **Updates available** counts packages with a newer catalog version. **Check versions manually** lists packages whose installed version could not be verified. Check the device and version before using **Get**.
+  - Expand **Already installed** to compare local versions with HONOR's catalog. Equal and newer installed versions have no download button. The check uses the local Windows driver inventory and connected device extensions.
 - **Settings**:
   - **Appearance**: Theme (**System** / **Light** / **Dark**) and window backdrop (**Mica** / **Acrylic** / **None**), applied across the app, clipboard sidebar, and OSD popups.
   - **Tray menu**: Choose between **Modern (WinUI)** and **Classic (Win32)** menu styles, and place each module into **Main menu**, **More menu**, or **Hide from menu**.
@@ -59,13 +61,16 @@ H-Super's Direct2D on-screen popups appear near the bottom center of the screen,
 
 ## Install, update, uninstall
 
-- **Install**: Run `HSuper.exe`, keep **Start with Windows** checked, and click **Install**. It installs to `C:\Program Files\HSuper\HSuper.exe`, registers an elevated Task Scheduler autostart task (`HSuper`), disables conflicting HONOR/HUAWEI PC Manager and OEM OSD services/tasks, and starts in the tray.
+- **Install**: Requires Windows 11 (x64) and Windows App Runtime 2.x (`>= 2.6.4`; prompted automatically if missing). Run `HSuper.exe`, keep **Start with Windows** checked, and click **Install**. It installs to `C:\Program Files\HSuper\HSuper.exe`, registers an elevated Task Scheduler autostart task (`HSuper`), disables conflicting HONOR/HUAWEI PC Manager and OEM OSD services/tasks (unless you uncheck **Disable PC Manager and OEM OSD services**), and starts in the tray.
 - **Update**: Run a newer `HSuper.exe` and click **Update**. The running copy exits cleanly, `HSuper.exe` is replaced, all settings in `HKCU\Software\HSuper` stay intact, and the new version starts in the tray.
 - **Built-in update verification** requires `SHA256SUMS.txt` from the same GitHub release and exactly one matching entry for `HSuper.exe`. When the GitHub API supplies the release, H-Super also checks both asset sizes. The fallback release page still requires the checksum. If verification fails, the installer stays closed. Retry after the release files are available. A checksum verifies file integrity and does not replace a publisher signature.
-- **Uninstall**: Open **H-Super -> Settings -> Uninstall** or Windows **Settings -> Apps -> H-Super**. You can choose whether to keep your settings and whether to reset the charge limit back to 100%. OEM services disabled during installation are re-enabled automatically.
+- **Uninstall** opens a separate wizard from **H-Super → Settings → Uninstall** or **Windows Settings → Apps → H-Super**. The wizard closes the tray and restores temporary profiles, Turbo settings, display brightness and saved OEM settings before removal. A one-time full charge ends and the saved charge limit returns unless you choose to turn it off. Close the wizard to finish removing the executable.
+- **Keep my settings** controls the preferences in the registry. Backups, logs and recorded metrics remain on disk either way. Check `%ProgramFiles%\HSuper\Backups\Drivers` and `%LOCALAPPDATA%\HSuper\Backups\Drivers` for driver backups.
+- If setup reports a restoration failure, retry after resolving the error. Leave the recovery data in place. The installation log is in `%ProgramFiles%\HSuper\Logs\HSuper.log`.
+- Import validates the file before writing preferences. Importing settings during a one-time full charge keeps it active. If you import a new charge preset, that preset takes effect when the one-time charge ends.
 
 > [!NOTE]
-> During installation, HONOR / HUAWEI PC Manager and OEM OSD services are disabled so they do not conflict with H-Super's hotkeys and OSD. In some cases, restoring the manufacturer's app later may require reinstalling PC Manager from HONOR/HUAWEI's support site.
+> During installation, HONOR / HUAWEI PC Manager services, scheduled tasks, and OEM Run entries are disabled by default so they do not conflict with H-Super's hotkeys and OSD (if you want Honor Connect / Huawei Share to keep working, uncheck **Disable PC Manager and OEM OSD services** during install). H-Super snapshots captured OEM service startup types, scheduled tasks, and Run entries and restores them on uninstall, though in some configurations restoring the manufacturer's app in full may still require reinstalling PC Manager from HONOR/HUAWEI's support site.
 
 ## Recommended settings
 

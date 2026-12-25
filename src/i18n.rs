@@ -91,10 +91,16 @@ mod tests {
         assert!(ru.len() > 100);
         assert!(zh.len() > 100);
         for (k, v) in &ru {
-            assert!(!v.trim().is_empty(), "Empty Russian translation for key: {k}");
+            assert!(
+                !v.trim().is_empty(),
+                "Empty Russian translation for key: {k}"
+            );
         }
         for (k, v) in &zh {
-            assert!(!v.trim().is_empty(), "Empty Chinese translation for key: {k}");
+            assert!(
+                !v.trim().is_empty(),
+                "Empty Chinese translation for key: {k}"
+            );
         }
     }
 
@@ -195,8 +201,8 @@ mod tests {
                     None
                 };
                 if let Some(prefix_len) = matched_len {
-                    let prev_ok = i == 0
-                        || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+                    let prev_ok =
+                        i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
                     if prev_ok {
                         let mut j = i + prefix_len;
                         let mut key = String::new();
@@ -263,6 +269,20 @@ mod tests {
             missing_ru,
             missing_zh.len(),
             missing_zh
+        );
+    }
+
+    #[test]
+    fn ru_and_zh_tables_have_identical_key_sets() {
+        let ru = parse_table(include_str!("../assets/i18n/ru.json"));
+        let zh = parse_table(include_str!("../assets/i18n/zh.json"));
+        let only_ru: Vec<&String> = ru.keys().filter(|k| !zh.contains_key(*k)).collect();
+        let only_zh: Vec<&String> = zh.keys().filter(|k| !ru.contains_key(*k)).collect();
+        assert!(
+            only_ru.is_empty() && only_zh.is_empty(),
+            "ru.json and zh.json key sets diverged! only_ru={:?}, only_zh={:?}",
+            only_ru,
+            only_zh
         );
     }
 }

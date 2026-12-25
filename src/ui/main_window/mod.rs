@@ -120,7 +120,10 @@ pub enum MainMsg {
     ToggleLidDc(bool),
     // Charge limit
     ChargePreset(&'static str),
-    ChargePresetDone { preset: &'static str, res: Result<(), String> },
+    ChargePresetDone {
+        preset: &'static str,
+        res: Result<(), String>,
+    },
     ToggleChargeOnce(bool),
     ChargeOnceDone(Result<(), String>),
     ToggleChargeTurbo(bool),
@@ -160,15 +163,27 @@ pub enum MainMsg {
     FnMode(&'static str),
     WinLockMode(&'static str),
     ToggleWinLockShortcut(bool),
-    HotkeySelect { key: &'static str, action: &'static str },
+    HotkeySelect {
+        key: &'static str,
+        action: &'static str,
+    },
     HotkeyChooseProgram(&'static str),
-    HotkeyProgramPicked { key: &'static str, path: Option<String> },
+    HotkeyProgramPicked {
+        key: &'static str,
+        path: Option<String>,
+    },
     ToggleHotkeyMore(&'static str),
     ToggleCustomBinds(bool),
     StartCustomBindCapture(Option<usize>),
     CancelCustomBindCapture,
-    CustomBindActionChanged { index: usize, selected: Option<usize> },
-    CustomBindProgramPicked { index: usize, path: Option<String> },
+    CustomBindActionChanged {
+        index: usize,
+        selected: Option<usize>,
+    },
+    CustomBindProgramPicked {
+        index: usize,
+        path: Option<String>,
+    },
     RemoveCustomBind(usize),
     AddNumpadMediaPack,
     // Touchpad
@@ -187,7 +202,11 @@ pub enum MainMsg {
     DisplayRateHz(Option<u32>),
     ToggleSkipAutoRateFullscreen(bool),
     ToggleSyncExternalBrightness(bool),
-    ExternalMonitorBrightness { device_name: String, physical_index: usize, percent: u32 },
+    ExternalMonitorBrightness {
+        device_name: String,
+        physical_index: usize,
+        percent: u32,
+    },
     ColorMode(&'static str),
     ToggleNativeWhite(bool),
     ToggleExternalOnly(bool),
@@ -209,13 +228,23 @@ pub enum MainMsg {
     ToggleFanClean(bool),
     ToggleCustomCurve(bool),
     FanPreset(&'static str),
-    FanCurvePoint { idx: usize, value: u8 },
+    FanCurvePoint {
+        idx: usize,
+        value: u8,
+    },
     // GPU OC & Power Limits
-    GpuOcClocks { core: i32, mem: i32 },
+    GpuOcClocks {
+        core: i32,
+        mem: i32,
+    },
     FlushGpuOc,
     GpuOcDone(Result<(), String>),
     ToggleGpuOcBoot(bool),
-    GpuPowerLimits { tgp: u32, temp: u32, cpu: u32 },
+    GpuPowerLimits {
+        tgp: u32,
+        temp: u32,
+        cpu: u32,
+    },
     NvFpsLimit(u32),
     NvPowerMode(&'static str),
     RebootNow,
@@ -226,8 +255,14 @@ pub enum MainMsg {
     ClearClipboard,
     // Drivers
     LoadDrivers,
+    ToggleInstalledDrivers,
     DriversDone(Result<drivers::DriverCatalogResult, String>),
-    DownloadDriver { url: String, title: String, category: String, version: String },
+    DownloadDriver {
+        url: String,
+        title: String,
+        category: String,
+        version: String,
+    },
     TickDriverInstall,
     DriverInstallPrepared(Result<(), String>),
     ConfirmDriverInstall,
@@ -270,8 +305,14 @@ pub enum MainMsg {
     BackdropSelect(&'static str),
     TrayMenuStyle(&'static str),
     OpenTrayCustomize(bool),
-    ToggleTrayItem { id: &'static str, visible: bool },
-    SetTrayPlacement { id: &'static str, placement: crate::ui::tray_menu::TrayPlacement },
+    ToggleTrayItem {
+        id: &'static str,
+        visible: bool,
+    },
+    SetTrayPlacement {
+        id: &'static str,
+        placement: crate::ui::tray_menu::TrayPlacement,
+    },
     DisableAllBackground,
     ToggleStartup(bool),
     BackupSettings,
@@ -300,6 +341,8 @@ pub struct MainWindow {
     driver_profile: drivers::DriverProfile,
     driver_catalog: Option<drivers::DriverCatalogResult>,
     drivers_loading: bool,
+    installed_drivers_expanded: bool,
+    drivers_last_failed: bool,
     battery_report_loading: bool,
     battery_report_dps_blocked: bool,
     gpu_switching: bool,
@@ -381,6 +424,8 @@ impl Component for MainWindow {
             driver_profile: drivers::read_profile(),
             driver_catalog: None,
             drivers_loading: false,
+            installed_drivers_expanded: false,
+            drivers_last_failed: false,
             battery_report_loading: false,
             battery_report_dps_blocked: false,
             gpu_switching: false,
@@ -436,9 +481,11 @@ impl Component for MainWindow {
                 }
                 if is_scrolling_recently() {
                     if self.metrics_defer_timer.is_none() {
-                        self.metrics_defer_timer = Some(
-                            ctx.set_timeout(Duration::from_millis(180), MainMsg::MetricsDeferredTick),
-                        );
+                        self.metrics_defer_timer =
+                            Some(ctx.set_timeout(
+                                Duration::from_millis(180),
+                                MainMsg::MetricsDeferredTick,
+                            ));
                     }
                     return;
                 }
@@ -624,6 +671,7 @@ impl Component for MainWindow {
             | MainMsg::OpenClipboard
             | MainMsg::ClearClipboard
             | MainMsg::LoadDrivers
+            | MainMsg::ToggleInstalledDrivers
             | MainMsg::DriversDone(_)
             | MainMsg::DownloadDriver { .. }
             | MainMsg::TickDriverInstall
@@ -985,7 +1033,9 @@ fn page_description(page: &str) -> Option<String> {
         "awake" => "Stops the laptop from sleeping, for a while or while you work remotely.",
         "charge" => "Keeps the battery below full, so it ages slower.",
         "keyboard" => "Backlight level, and when it turns off.",
-        "fn" | "hotkeys" => "Fn lock and what F10, F11 and F12 open while the top row is set to media keys.",
+        "fn" | "hotkeys" => {
+            "Fn lock and what F10, F11 and F12 open while the top row is set to media keys."
+        }
         "touchpad" => "Vibration, press sensitivity, edge gestures and knuckle screenshot.",
         "audio" => "Spatial or stereo sound from the speakers.",
         "display" => "Refresh rate and colors of the built-in screen.",

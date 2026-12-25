@@ -58,7 +58,11 @@ pub fn store_known_state(state: &str) {
     if is_hunter {
         let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Performance.HunterSupported", Some(true));
     }
-    let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Performance.Hunter", if is_hunter { Some(true) } else { None });
+    let _ = registry::write_hkcu_flag(
+        H_SUPER_KEY,
+        "Performance.Hunter",
+        if is_hunter { Some(true) } else { None },
+    );
     let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Performance.Active", Some(is_perf));
 }
 

@@ -30,13 +30,22 @@ pub struct PowerLimits {
 
 impl PowerLimits {
     fn for_gpu(name: &str) -> Option<Self> {
-        let normalized = name.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
+        let normalized = name
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_uppercase();
         let (tgp_max_w, cpu_max_w) = match normalized.as_str() {
-            "NVIDIA GEFORCE RTX 5060 LAPTOP GPU" | "NVIDIA GEFORCE RTX 5070 LAPTOP GPU" => (100, 140),
+            "NVIDIA GEFORCE RTX 5060 LAPTOP GPU" | "NVIDIA GEFORCE RTX 5070 LAPTOP GPU" => {
+                (100, 140)
+            }
             "NVIDIA GEFORCE RTX 5070 TI LAPTOP GPU" => (115, 160),
             _ => return None,
         };
-        Some(Self { tgp_max_w, cpu_max_w })
+        Some(Self {
+            tgp_max_w,
+            cpu_max_w,
+        })
     }
 
     pub fn validate(self, tgp: u32, temp: u32, cpu: u32) -> Result<(), String> {
@@ -44,7 +53,9 @@ impl PowerLimits {
             || !(TEMP_MIN_C..=TEMP_MAX_C).contains(&temp)
             || !(CPU_MIN_W..=self.cpu_max_w).contains(&cpu)
         {
-            return Err(t("Power or temperature is outside the limits for this GPU."));
+            return Err(t(
+                "Power or temperature is outside the limits for this GPU.",
+            ));
         }
         Ok(())
     }
@@ -117,8 +128,7 @@ pub fn read_state() -> GpuOcState {
     let mem_offset_mhz = registry::read_hkcu_dword(H_SUPER_KEY, "GpuOc.MemMhz")
         .map(|v| (v as i32).clamp(MEM_MIN_MHZ, MEM_MAX_MHZ))
         .unwrap_or(0);
-    let apply_on_boot =
-        registry::read_hkcu_flag(H_SUPER_KEY, "GpuOc.ApplyOnBoot").unwrap_or(false);
+    let apply_on_boot = registry::read_hkcu_flag(H_SUPER_KEY, "GpuOc.ApplyOnBoot").unwrap_or(false);
     let max_tgp_w = registry::read_hkcu_dword(H_SUPER_KEY, "GpuOc.MaxTgpW")
         .and_then(|v| power_limits.map(|limits| v.clamp(TGP_MIN_W, limits.tgp_max_w)))
         .unwrap_or(100);
@@ -188,7 +198,8 @@ pub fn apply_clocks(core_mhz: i32, mem_mhz: i32) -> Result<(), String> {
 /// Applies BIOS GPU/CPU power & thermal limits (`03 17 FF <tgp-60> <temp> <cpu_w>`).
 pub fn apply_power_limits(tgp: u32, temp: u32, cpu_w: u32) -> Result<(), String> {
     // Repeat the hardware checks here: CLI commands and elevated helpers bypass the UI.
-    let limits = power_limits().ok_or_else(|| t("Power limits could not be verified for this laptop."))?;
+    let limits =
+        power_limits().ok_or_else(|| t("Power limits could not be verified for this laptop."))?;
     limits.validate(tgp, temp, cpu_w)?;
     if !crate::features::gpu_mux::is_dgpu_confirmed_active() {
         return Err(t("Could not confirm that the discrete GPU is active."));
@@ -428,14 +439,24 @@ mod tests {
 
     #[test]
     fn enforces_hunter_camp_ranges_for_each_laptop_gpu() {
-        for (gpu, tgp, cpu) in [("5060", 100, 140), ("5070", 100, 140), ("5070 Ti", 115, 160)] {
+        for (gpu, tgp, cpu) in [
+            ("5060", 100, 140),
+            ("5070", 100, 140),
+            ("5070 Ti", 115, 160),
+        ] {
             let name = format!(" NVIDIA GeForce RTX  {gpu} Laptop GPU ");
             let limits = PowerLimits::for_gpu(&name.to_lowercase()).unwrap();
             assert_eq!((limits.tgp_max_w, limits.cpu_max_w), (tgp, cpu));
             assert!(limits.validate(60, 75, 30).is_ok());
             assert!(limits.validate(tgp, 87, cpu).is_ok());
-            for args in [(59, 75, 30), (60, 74, 30), (60, 75, 29),
-                         (tgp+1, 87, cpu), (tgp, 88, cpu), (tgp, 87, cpu+1)] {
+            for args in [
+                (59, 75, 30),
+                (60, 74, 30),
+                (60, 75, 29),
+                (tgp + 1, 87, cpu),
+                (tgp, 88, cpu),
+                (tgp, 87, cpu + 1),
+            ] {
                 assert!(limits.validate(args.0, args.1, args.2).is_err());
             }
         }
@@ -452,9 +473,15 @@ mod tests {
 
     #[test]
     fn rejects_unknown_or_ambiguous_gpu_names() {
-        for name in ["", "NVIDIA GeForce RTX 5070 Ti", "NVIDIA GeForce RTX 5070 SUPER Laptop GPU",
-                     "NVIDIA GeForce RTX 50700 Laptop GPU", "NVIDIA GeForce RTX 5080 Laptop GPU",
-                     "AMD Radeon Graphics", "NVIDIA GeForce MX350"] {
+        for name in [
+            "",
+            "NVIDIA GeForce RTX 5070 Ti",
+            "NVIDIA GeForce RTX 5070 SUPER Laptop GPU",
+            "NVIDIA GeForce RTX 50700 Laptop GPU",
+            "NVIDIA GeForce RTX 5080 Laptop GPU",
+            "AMD Radeon Graphics",
+            "NVIDIA GeForce MX350",
+        ] {
             assert_eq!(PowerLimits::for_gpu(name), None);
         }
     }
@@ -463,19 +490,37 @@ mod tests {
     fn nvdrs_setting_v1_abi_matches_nvapi_header() {
         let buf = build_drs_setting_buf(DRS_FRL_FPS_ID, 144);
         assert_eq!(buf.len(), 0x3020);
-        assert_eq!(u32::from_le_bytes(buf[0x0000..0x0004].try_into().unwrap()), 0x0001_3020);
-        assert_eq!(u32::from_le_bytes(buf[0x1004..0x1008].try_into().unwrap()), DRS_FRL_FPS_ID);
-        assert_eq!(u32::from_le_bytes(buf[0x1008..0x100C].try_into().unwrap()), 0); // NVDRS_DWORD_TYPE
-        assert_eq!(u32::from_le_bytes(buf[0x201C..0x2020].try_into().unwrap()), 144);
+        assert_eq!(
+            u32::from_le_bytes(buf[0x0000..0x0004].try_into().unwrap()),
+            0x0001_3020
+        );
+        assert_eq!(
+            u32::from_le_bytes(buf[0x1004..0x1008].try_into().unwrap()),
+            DRS_FRL_FPS_ID
+        );
+        assert_eq!(
+            u32::from_le_bytes(buf[0x1008..0x100C].try_into().unwrap()),
+            0
+        ); // NVDRS_DWORD_TYPE
+        assert_eq!(
+            u32::from_le_bytes(buf[0x201C..0x2020].try_into().unwrap()),
+            144
+        );
         // Old broken offset 0x101C must stay zeroed
-        assert_eq!(u32::from_le_bytes(buf[0x101C..0x1020].try_into().unwrap()), 0);
+        assert_eq!(
+            u32::from_le_bytes(buf[0x101C..0x1020].try_into().unwrap()),
+            0
+        );
     }
 
     #[test]
     fn pstate20_v2_abi_matches_hnsdk() {
         let buf = build_pstate20_buf(4, 250_000);
         assert_eq!(buf.len(), 0x1CF8);
-        assert_eq!(u32::from_le_bytes(buf[0..4].try_into().unwrap()), 0x0003_1CF8);
+        assert_eq!(
+            u32::from_le_bytes(buf[0..4].try_into().unwrap()),
+            0x0003_1CF8
+        );
         assert_eq!(u32::from_le_bytes(buf[8..12].try_into().unwrap()), 1);
         assert_eq!(u32::from_le_bytes(buf[12..16].try_into().unwrap()), 1);
         assert_eq!(u32::from_le_bytes(buf[28..32].try_into().unwrap()), 4);

@@ -8,8 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/gregsuper/H-Super/releases/latest";
-pub const GITHUB_RELEASES_PAGE: &str =
-    "https://github.com/gregsuper/H-Super/releases/latest";
+pub const GITHUB_RELEASES_PAGE: &str = "https://github.com/gregsuper/H-Super/releases/latest";
 
 const WEEKLY_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
 
@@ -91,8 +90,12 @@ struct AssetSizes {
 }
 
 fn release_assets(tag: &str) -> Option<ReleaseAssets> {
-    if tag.len() > 80 || tag.contains("..") || parse_version_tuple(tag).is_none()
-        || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+    if tag.len() > 80
+        || tag.contains("..")
+        || parse_version_tuple(tag).is_none()
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
     {
         return None;
     }
@@ -124,7 +127,10 @@ fn parse_release_api_json(body: &str) -> Option<ReleaseInfo> {
         });
         Some(expected)
     });
-    Some(ReleaseInfo { tag: tag.into(), assets })
+    Some(ReleaseInfo {
+        tag: tag.into(),
+        assets,
+    })
 }
 
 fn fetch_latest_release_info() -> Result<ReleaseInfo, String> {
@@ -132,12 +138,17 @@ fn fetch_latest_release_info() -> Result<ReleaseInfo, String> {
         return parse_release_api_json(&body).ok_or_else(|| "Invalid release metadata".into());
     }
 
-    logger::warn("GitHub API unavailable (e.g. HTTP 403 rate limit); falling back to releases/latest page");
+    logger::warn(
+        "GitHub API unavailable (e.g. HTTP 403 rate limit); falling back to releases/latest page",
+    );
     let html = drivers::winhttp_get_text_public(GITHUB_RELEASES_PAGE)?;
     let latest_tag = extract_tag_from_releases_html(&html)
         .ok_or_else(|| "Could not determine latest release tag from GitHub".to_string())?;
     let assets = release_assets(&latest_tag).ok_or("Invalid release tag")?;
-    Ok(ReleaseInfo { tag: latest_tag, assets: Some(assets) })
+    Ok(ReleaseInfo {
+        tag: latest_tag,
+        assets: Some(assets),
+    })
 }
 
 pub fn check_latest_release() -> Result<ReleaseCheck, String> {
@@ -186,8 +197,8 @@ pub fn cached_available_update() -> Option<(String, String)> {
 }
 
 pub fn maybe_check_weekly_in_background() {
-    let enabled = registry::read_hkcu_flag(registry::H_SUPER_KEY, "App.UpdateCheck")
-        .unwrap_or(true);
+    let enabled =
+        registry::read_hkcu_flag(registry::H_SUPER_KEY, "App.UpdateCheck").unwrap_or(true);
     if !enabled {
         return;
     }
@@ -215,26 +226,33 @@ pub fn maybe_check_weekly_in_background() {
 }
 
 pub fn is_safe_release_url(url: &str) -> bool {
-    matches!(url, GITHUB_RELEASES_API | GITHUB_RELEASES_PAGE | "https://github.com/gregsuper/H-Super")
-        || url.strip_prefix(RELEASES).and_then(|path| path.strip_prefix("/tag/"))
-            .and_then(release_assets).is_some()
+    matches!(
+        url,
+        GITHUB_RELEASES_API | GITHUB_RELEASES_PAGE | "https://github.com/gregsuper/H-Super"
+    ) || url
+        .strip_prefix(RELEASES)
+        .and_then(|path| path.strip_prefix("/tag/"))
+        .and_then(release_assets)
+        .is_some()
 }
 
 /// Pure-Rust SHA-256 (FIPS 180-4) returning lowercase 64-char hex digest.
 pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
     ];
     let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
     ];
 
     let bit_len = (data.len() as u64).wrapping_mul(8);
@@ -317,10 +335,17 @@ pub fn parse_sha256sums_for(text: &str, target_filename: &str) -> Option<String>
         let mut parts = line.split_whitespace();
         let hash = parts.next()?;
         let name = parts.next()?;
-        if parts.next().is_some() || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if parts.next().is_some()
+            || hash.len() != 64
+            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return None;
         }
-        if name.strip_prefix('*').unwrap_or(name).eq_ignore_ascii_case(target_filename) {
+        if name
+            .strip_prefix('*')
+            .unwrap_or(name)
+            .eq_ignore_ascii_case(target_filename)
+        {
             if found.is_some() {
                 return None;
             }
@@ -334,20 +359,29 @@ fn verified_download(
     release: &ReleaseInfo,
     mut get: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<u8>, String> {
-    let invalid = || t("Update blocked. The release files or SHA-256 checksum are missing or invalid.");
+    let invalid =
+        || t("Update blocked. The release files or SHA-256 checksum are missing or invalid.");
     let assets = release.assets.as_ref().ok_or_else(invalid)?;
     let sums = get(&assets.sums_url).map_err(|error| {
         logger::warn(&format!("Update checksum download failed: {error}"));
         invalid()
     })?;
-    if assets.sizes.as_ref().is_some_and(|size| size.sums != sums.len() as u64) {
+    if assets
+        .sizes
+        .as_ref()
+        .is_some_and(|size| size.sums != sums.len() as u64)
+    {
         return Err(invalid());
     }
     let text = std::str::from_utf8(&sums).map_err(|_| invalid())?;
     let expected = parse_sha256sums_for(text, EXE).ok_or_else(invalid)?;
     let data = get(&assets.exe_url)?;
-    if data.len() < 1024 || !data.starts_with(b"MZ")
-        || assets.sizes.as_ref().is_some_and(|size| size.exe != data.len() as u64)
+    if data.len() < 1024
+        || !data.starts_with(b"MZ")
+        || assets
+            .sizes
+            .as_ref()
+            .is_some_and(|size| size.exe != data.len() as u64)
         || sha256_hex(&data) != expected
     {
         return Err(invalid());
@@ -358,19 +392,32 @@ fn verified_download(
 
 // Re-read the staged file and deny writes and replacement until ShellExecute returns.
 fn stage_update(bytes: &[u8]) -> Result<(std::path::PathBuf, std::fs::File), String> {
-    let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
     let path = std::env::temp_dir().join(format!("HSuper-update-{}-{id}.exe", std::process::id()));
-    let mut writer = std::fs::OpenOptions::new().create_new(true).write(true).share_mode(0)
-        .open(&path).map_err(|e| e.to_string())?;
+    let mut writer = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .share_mode(0)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
     let result = (|| -> Result<std::fs::File, std::io::Error> {
         writer.write_all(bytes)?;
         drop(writer);
-        let mut file = std::fs::OpenOptions::new().read(true)
-            .share_mode(windows::Win32::Storage::FileSystem::FILE_SHARE_READ.0).open(&path)?;
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(windows::Win32::Storage::FileSystem::FILE_SHARE_READ.0)
+            .open(&path)?;
         let mut copy = Vec::with_capacity(bytes.len());
-        (&mut file).take(bytes.len() as u64 + 1).read_to_end(&mut copy)?;
+        (&mut file)
+            .take(bytes.len() as u64 + 1)
+            .read_to_end(&mut copy)?;
         if copy != bytes {
-            return Err(std::io::Error::other("Staged update differs from the verified download"));
+            return Err(std::io::Error::other(
+                "Staged update differs from the verified download",
+            ));
         }
         Ok(file)
     })();
@@ -459,12 +506,18 @@ mod tests {
     fn validates_release_urls_strictly_https_github() {
         assert!(is_safe_release_url(GITHUB_RELEASES_PAGE));
         assert!(is_safe_release_url(GITHUB_RELEASES_API));
-        assert!(is_safe_release_url("https://github.com/gregsuper/H-Super/releases/tag/v1.1.0"));
-        assert!(!is_safe_release_url("http://github.com/gregsuper/H-Super/releases/latest"));
+        assert!(is_safe_release_url(
+            "https://github.com/gregsuper/H-Super/releases/tag/v1.1.0"
+        ));
+        assert!(!is_safe_release_url(
+            "http://github.com/gregsuper/H-Super/releases/latest"
+        ));
         assert!(!is_safe_release_url("file:///C:/Windows/System32/calc.exe"));
         assert!(!is_safe_release_url("javascript:alert(1)"));
         assert!(!is_safe_release_url("https://evil.example.com/HSuper.exe"));
-        assert!(!is_safe_release_url("https://github.com/other/H-Super/releases/latest"));
+        assert!(!is_safe_release_url(
+            "https://github.com/other/H-Super/releases/latest"
+        ));
         assert!(!is_safe_release_url(""));
     }
 
@@ -478,7 +531,8 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        let sums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  *HSuper.exe\n";
+        let sums =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  *HSuper.exe\n";
         assert_eq!(
             parse_sha256sums_for(sums, "HSuper.exe").as_deref(),
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
@@ -489,9 +543,15 @@ mod tests {
     #[test]
     fn extracts_latest_tag_from_github_releases_html() {
         let html = r#"<a href="/gregsuper/H-Super/releases/tag/v1.1.0">v1.1.0</a>"#;
-        assert_eq!(extract_tag_from_releases_html(html).as_deref(), Some("v1.1.0"));
+        assert_eq!(
+            extract_tag_from_releases_html(html).as_deref(),
+            Some("v1.1.0")
+        );
         let canonical = r#"<link rel="canonical" href="https://github.com/gregsuper/H-Super/releases/tag/v1.0.4">"#;
-        assert_eq!(extract_tag_from_releases_html(canonical).as_deref(), Some("v1.0.4"));
+        assert_eq!(
+            extract_tag_from_releases_html(canonical).as_deref(),
+            Some("v1.0.4")
+        );
         let non_version_first = r#"<a href="/gregsuper/H-Super/releases/tag/latest">x</a><a href="/gregsuper/H-Super/releases/tag/v1.2.3">y</a>"#;
         assert_eq!(
             extract_tag_from_releases_html(non_version_first).as_deref(),
@@ -502,7 +562,12 @@ mod tests {
 
     #[test]
     fn parses_github_release_api_json_and_filters_unsafe_assets() {
-        for invalid in ["", "{bad", r#"{"tag_name":"  "}"#, r#"{"tag_name":"v2/other"}"#] {
+        for invalid in [
+            "",
+            "{bad",
+            r#"{"tag_name":"  "}"#,
+            r#"{"tag_name":"v2/other"}"#,
+        ] {
             assert!(parse_release_api_json(invalid).is_none());
         }
         let mut metadata = serde_json::json!({
@@ -528,7 +593,10 @@ mod tests {
     }
 
     fn sample_release() -> ReleaseInfo {
-        ReleaseInfo { tag: "v1.2.0".into(), assets: release_assets("v1.2.0") }
+        ReleaseInfo {
+            tag: "v1.2.0".into(),
+            assets: release_assets("v1.2.0"),
+        }
     }
 
     #[test]
@@ -546,7 +614,8 @@ mod tests {
             assert!(verified_download(&sample_release(), |url| {
                 assert!(url.ends_with(SUMS));
                 response.clone()
-            }).is_err());
+            })
+            .is_err());
         }
     }
 
@@ -555,20 +624,38 @@ mod tests {
         let mut exe = vec![0u8; 1024];
         exe[..2].copy_from_slice(b"MZ");
         let sums = format!("{}  HSuper.exe", sha256_hex(&exe));
-        let download = |url: &str| Ok(if url.ends_with(SUMS) { sums.as_bytes().to_vec() } else { exe.clone() });
+        let download = |url: &str| {
+            Ok(if url.ends_with(SUMS) {
+                sums.as_bytes().to_vec()
+            } else {
+                exe.clone()
+            })
+        };
         let mut release = sample_release();
         assert_eq!(verified_download(&release, download).unwrap(), exe);
         let size = sums.len() as u64;
-        release.assets.as_mut().unwrap().sizes = Some(AssetSizes { exe: 1024, sums: size + 1 });
+        release.assets.as_mut().unwrap().sizes = Some(AssetSizes {
+            exe: 1024,
+            sums: size + 1,
+        });
         assert!(verified_download(&release, download).is_err());
-        release.assets.as_mut().unwrap().sizes = Some(AssetSizes { exe: 1025, sums: size });
+        release.assets.as_mut().unwrap().sizes = Some(AssetSizes {
+            exe: 1025,
+            sums: size,
+        });
         assert!(verified_download(&release, download).is_err());
-        release.assets.as_mut().unwrap().sizes = Some(AssetSizes { exe: 1024, sums: size });
+        release.assets.as_mut().unwrap().sizes = Some(AssetSizes {
+            exe: 1024,
+            sums: size,
+        });
         assert!(verified_download(&release, |url| {
             let mut data = download(url)?;
-            if url.ends_with(EXE) { data[20] ^= 1; }
+            if url.ends_with(EXE) {
+                data[20] ^= 1;
+            }
             Ok(data)
-        }).is_err());
+        })
+        .is_err());
         assert_eq!(verified_download(&release, download).unwrap(), exe);
     }
 

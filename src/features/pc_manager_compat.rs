@@ -156,7 +156,10 @@ pub fn is_pc_manager_running() -> bool {
     static CACHE: OnceLock<Mutex<(bool, Option<Instant>)>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| Mutex::new((false, None)));
     if let Ok(guard) = lock.lock() {
-        if guard.1.is_some_and(|at| at.elapsed() < Duration::from_secs(15)) {
+        if guard
+            .1
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(15))
+        {
             return guard.0;
         }
     }

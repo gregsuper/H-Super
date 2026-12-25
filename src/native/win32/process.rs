@@ -1,9 +1,11 @@
 use super::to_wide;
 use crate::native::registry;
-use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::LibraryLoader::{
+    SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcessToken, ProcessImageLoadPolicy, ProcessRedirectionTrustPolicy,
     SetProcessMitigationPolicy,
@@ -74,6 +76,94 @@ pub fn is_active_console_session() -> bool {
             return true;
         }
         mine == active
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionLockState {
+    Locked,
+    Unlocked,
+    Unknown,
+}
+
+#[repr(C, align(8))]
+struct WtsInfoExLevel1Header {
+    session_id: u32,
+    session_state: u32,
+    session_flags: i32,
+}
+
+#[repr(C)]
+struct WtsInfoExHeader {
+    level: u32,
+    data: WtsInfoExLevel1Header,
+}
+
+pub(crate) fn decode_wts_session_flags(flags: i32) -> SessionLockState {
+    match flags {
+        0 => SessionLockState::Locked,   // WTS_SESSIONSTATE_LOCK
+        1 => SessionLockState::Unlocked, // WTS_SESSIONSTATE_UNLOCK
+        _ => SessionLockState::Unknown,  // WTS_SESSIONSTATE_UNKNOWN (-1) or unrecognized
+    }
+}
+
+/// Queries the real Windows session lock state via `WTSQuerySessionInformationW(WTSSessionInfoEx)`.
+/// Returns `SessionLockState::Unknown` on any API failure (fail-closed).
+pub fn query_session_lock_state() -> SessionLockState {
+    use windows::core::{s, w};
+    use windows::Win32::Foundation::FreeLibrary;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    const WTS_CURRENT_SESSION: u32 = 0xFFFF_FFFF;
+    const WTS_SESSION_INFO_EX: u32 = 25;
+
+    type WtsQueryFn = unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        u32,
+        *mut *mut core::ffi::c_void,
+        *mut u32,
+    ) -> i32;
+    type WtsFreeFn = unsafe extern "system" fn(*mut core::ffi::c_void);
+
+    unsafe {
+        let Ok(wts) = LoadLibraryW(w!("wtsapi32.dll")) else {
+            return SessionLockState::Unknown;
+        };
+        let state = (|| {
+            let query_p = GetProcAddress(wts, s!("WTSQuerySessionInformationW"))?;
+            let free_p = GetProcAddress(wts, s!("WTSFreeMemory"))?;
+            let query: WtsQueryFn = std::mem::transmute(query_p);
+            let free: WtsFreeFn = std::mem::transmute(free_p);
+
+            let mut buf: *mut core::ffi::c_void = std::ptr::null_mut();
+            let mut bytes: u32 = 0;
+            let ok = query(
+                std::ptr::null_mut(),
+                WTS_CURRENT_SESSION,
+                WTS_SESSION_INFO_EX,
+                &mut buf,
+                &mut bytes,
+            );
+            if ok == 0 || buf.is_null() {
+                return None;
+            }
+            let result = if (bytes as usize) >= std::mem::size_of::<WtsInfoExHeader>() {
+                let hdr = &*(buf as *const WtsInfoExHeader);
+                if hdr.level == 1 {
+                    Some(decode_wts_session_flags(hdr.data.session_flags))
+                } else {
+                    Some(SessionLockState::Unknown)
+                }
+            } else {
+                Some(SessionLockState::Unknown)
+            };
+            free(buf);
+            result
+        })()
+        .unwrap_or(SessionLockState::Unknown);
+        let _ = FreeLibrary(wts);
+        state
     }
 }
 
@@ -156,7 +246,9 @@ impl SingleInstanceGuard {
         let wname = to_wide(name);
         let handle = unsafe { CreateMutexW(None, true, PCWSTR(wname.as_ptr())) }.ok()?;
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            unsafe { let _ = CloseHandle(handle); }
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
             return None;
         }
         Some(Self(handle))
@@ -179,7 +271,13 @@ pub fn is_single_instance_running(mutex_name: &str) -> bool {
     use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS};
 
     let wname = to_wide(mutex_name);
-    match unsafe { OpenMutexW(SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000), false, PCWSTR(wname.as_ptr())) } {
+    match unsafe {
+        OpenMutexW(
+            SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000),
+            false,
+            PCWSTR(wname.as_ptr()),
+        )
+    } {
         Ok(h) => {
             unsafe {
                 let _ = CloseHandle(h);
@@ -262,14 +360,15 @@ pub fn is_chinese_ui() -> bool {
 
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
-        unsafe { let _ = CloseHandle(self.0); }
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
     }
 }
 
 pub fn open_shell_target(target: &str) -> Result<(), String> {
     open_target_via_shell(target)
 }
-
 
 pub fn run_elevated_self(args: &str) -> Result<u32, String> {
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
@@ -295,7 +394,7 @@ pub fn run_elevated_self(args: &str) -> Result<u32, String> {
         .map_err(|_| "UAC prompt was cancelled or failed to start".to_string())?;
 
     if sei.hProcess.is_invalid() || sei.hProcess.0.is_null() {
-        return Ok(0);
+        return Err("No process handle returned by elevated helper".into());
     }
 
     unsafe {
@@ -311,7 +410,12 @@ pub fn run_elevated_self(args: &str) -> Result<u32, String> {
 pub fn trim_working_set() {
     use windows::Win32::System::Memory::SetProcessWorkingSetSizeEx;
     unsafe {
-        let _ = SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, Default::default());
+        let _ = SetProcessWorkingSetSizeEx(
+            GetCurrentProcess(),
+            usize::MAX,
+            usize::MAX,
+            Default::default(),
+        );
     }
 }
 
@@ -324,7 +428,11 @@ pub fn set_efficiency_mode(eco: bool) {
     let state = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        StateMask: if eco { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+        StateMask: if eco {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
     };
     unsafe {
         let _ = SetProcessInformation(
@@ -405,7 +513,11 @@ pub fn open_battery_report() -> Result<(), String> {
         if is_service_disabled("DPS") {
             return Err("DPS_DISABLED".into());
         }
-        return Err(first_command_error_line(&output.stdout, &output.stderr, "Battery report failed"));
+        return Err(first_command_error_line(
+            &output.stdout,
+            &output.stderr,
+            "Battery report failed",
+        ));
     }
     open_target_via_shell(&out_str)
 }
@@ -472,7 +584,6 @@ pub fn list_running_process_names() -> Vec<String> {
     }
 }
 
-
 pub fn reboot_system() -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -496,7 +607,10 @@ pub fn reboot_to_uefi() -> Result<(), String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            format!("shutdown /r /fw failed with code {:?}", output.status.code())
+            format!(
+                "shutdown /r /fw failed with code {:?}",
+                output.status.code()
+            )
         } else {
             stderr
         });
@@ -538,7 +652,30 @@ mod tests {
             first_command_error_line(b"\r\n  ", b"  Access denied.\r\nDetails", "fallback"),
             "Access denied."
         );
-        assert_eq!(first_command_error_line(b"", b"   \n", "Battery report failed"), "Battery report failed");
+        assert_eq!(
+            first_command_error_line(b"", b"   \n", "Battery report failed"),
+            "Battery report failed"
+        );
+    }
+
+    #[test]
+    fn decodes_wts_session_lock_flags_and_header_abi_layout() {
+        assert_eq!(decode_wts_session_flags(0), SessionLockState::Locked);
+        assert_eq!(decode_wts_session_flags(1), SessionLockState::Unlocked);
+        assert_eq!(decode_wts_session_flags(-1), SessionLockState::Unknown);
+        assert_eq!(decode_wts_session_flags(42), SessionLockState::Unknown);
+
+        // Verify WTSINFOEXW header offsets match Windows SDK WtsApi32.h (8-byte aligned Data union)
+        assert_eq!(std::mem::offset_of!(WtsInfoExHeader, level), 0);
+        assert_eq!(std::mem::offset_of!(WtsInfoExHeader, data), 8);
+        assert_eq!(std::mem::offset_of!(WtsInfoExLevel1Header, session_id), 0);
+        assert_eq!(
+            std::mem::offset_of!(WtsInfoExLevel1Header, session_state),
+            4
+        );
+        assert_eq!(
+            std::mem::offset_of!(WtsInfoExLevel1Header, session_flags),
+            8
+        );
     }
 }
-

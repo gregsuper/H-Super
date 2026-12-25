@@ -6,7 +6,7 @@ pub fn apply(is_elevated: bool) -> Vec<&'static str> {
         SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
     use windows::Win32::System::Threading::{
-        SetProcessMitigationPolicy, ProcessImageLoadPolicy, ProcessRedirectionTrustPolicy,
+        ProcessImageLoadPolicy, ProcessRedirectionTrustPolicy, SetProcessMitigationPolicy,
     };
 
     #[repr(C)]

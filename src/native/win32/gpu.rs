@@ -143,7 +143,8 @@ pub fn present_nvidia_model() -> Option<String> {
 
     let display = GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002be10318);
     unsafe {
-        let devices = SetupDiGetClassDevsW(Some(&display), PCWSTR::null(), None, DIGCF_PRESENT).ok()?;
+        let devices =
+            SetupDiGetClassDevsW(Some(&display), PCWSTR::null(), None, DIGCF_PRESENT).ok()?;
         if devices.is_invalid() {
             return None;
         }
@@ -155,20 +156,38 @@ pub fn present_nvidia_model() -> Option<String> {
                     ..Default::default()
                 };
                 if let Err(e) = SetupDiEnumDeviceInfo(devices, index, &mut device) {
-                    return if e.code() == ERROR_NO_MORE_ITEMS.to_hresult() { model } else { None };
+                    return if e.code() == ERROR_NO_MORE_ITEMS.to_hresult() {
+                        model
+                    } else {
+                        None
+                    };
                 }
                 let read = |property| {
                     let mut buf = [0u8; 2048];
                     let mut len = 0;
                     SetupDiGetDeviceRegistryPropertyW(
-                        devices, &device, property, None, Some(&mut buf), Some(&mut len),
-                    ).ok()?;
-                    let value: Vec<_> = buf.get(..len as usize)?.as_chunks::<2>().0.iter()
+                        devices,
+                        &device,
+                        property,
+                        None,
+                        Some(&mut buf),
+                        Some(&mut len),
+                    )
+                    .ok()?;
+                    let value: Vec<_> = buf
+                        .get(..len as usize)?
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                        .take_while(|&ch| ch != 0).collect();
+                        .take_while(|&ch| ch != 0)
+                        .collect();
                     String::from_utf16(&value).ok()
                 };
-                if read(SPDRP_HARDWAREID)?.to_ascii_uppercase().starts_with(r"PCI\VEN_10DE&") {
+                if read(SPDRP_HARDWAREID)?
+                    .to_ascii_uppercase()
+                    .starts_with(r"PCI\VEN_10DE&")
+                {
                     // Power limits are machine-wide. Never guess which of two GPUs they affect.
                     if model.is_some() {
                         return None;
@@ -239,7 +258,9 @@ pub fn read_dgpu_power_state() -> DgpuPowerState {
             }
             let u16_len = (hw_req as usize / 2).min(hw_buf.len() / 2);
             let words: Vec<u16> = hw_buf[..u16_len * 2]
-                .as_chunks::<2>().0.iter()
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             let hw_id = String::from_utf16_lossy(&words).to_ascii_uppercase();
@@ -250,9 +271,10 @@ pub fn read_dgpu_power_state() -> DgpuPowerState {
             let mut status = CM_DEVNODE_STATUS_FLAGS(0);
             let mut problem = CM_PROB(0);
             if CM_Get_DevNode_Status(&mut status, &mut problem, dev_data.DevInst, 0) == CR_SUCCESS
-                && ((status & DN_HAS_PROBLEM).0 != 0 || (status & DN_STARTED).0 == 0) {
-                    continue;
-                }
+                && ((status & DN_HAS_PROBLEM).0 != 0 || (status & DN_STARTED).0 == 0)
+            {
+                continue;
+            }
 
             let mut pwr_buf = [0u8; 128];
             let mut pwr_req = 0u32;
@@ -331,17 +353,16 @@ fn ensure_nvml_handle(st: &mut NvmlSession) -> Option<(NvmlFns, *mut std::ffi::c
             let init_ptr = GetProcAddress(hmod, windows::core::s!("nvmlInit_v2"))?;
             let get_handle_ptr =
                 GetProcAddress(hmod, windows::core::s!("nvmlDeviceGetHandleByIndex_v2"))?;
-            let get_temp_ptr =
-                GetProcAddress(hmod, windows::core::s!("nvmlDeviceGetTemperature"))?;
-            let get_power_ptr =
-                GetProcAddress(hmod, windows::core::s!("nvmlDeviceGetPowerUsage"));
-            let get_clock_ptr =
-                GetProcAddress(hmod, windows::core::s!("nvmlDeviceGetClockInfo"));
+            let get_temp_ptr = GetProcAddress(hmod, windows::core::s!("nvmlDeviceGetTemperature"))?;
+            let get_power_ptr = GetProcAddress(hmod, windows::core::s!("nvmlDeviceGetPowerUsage"));
+            let get_clock_ptr = GetProcAddress(hmod, windows::core::s!("nvmlDeviceGetClockInfo"));
             let get_util_ptr =
                 GetProcAddress(hmod, windows::core::s!("nvmlDeviceGetUtilizationRates"));
             let shutdown_ptr = GetProcAddress(hmod, windows::core::s!("nvmlShutdown"));
             Some(NvmlFns {
-                init: std::mem::transmute::<unsafe extern "system" fn() -> isize, NvmlInit>(init_ptr),
+                init: std::mem::transmute::<unsafe extern "system" fn() -> isize, NvmlInit>(
+                    init_ptr,
+                ),
                 shutdown: shutdown_ptr.map(|p| {
                     std::mem::transmute::<unsafe extern "system" fn() -> isize, NvmlShutdown>(p)
                 }),
@@ -368,8 +389,7 @@ fn ensure_nvml_handle(st: &mut NvmlSession) -> Option<(NvmlFns, *mut std::ffi::c
     let fns = st.fns?;
     if !st.library_inited {
         if unsafe { (fns.init)() } != 0 {
-            st.cooldown_until =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+            st.cooldown_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
             return None;
         }
         st.library_inited = true;
@@ -386,8 +406,7 @@ fn ensure_nvml_handle(st: &mut NvmlSession) -> Option<(NvmlFns, *mut std::ffi::c
                     st.library_inited = false;
                 }
             }
-            st.cooldown_until =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+            st.cooldown_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
             return None;
         }
         st.dev_ptr = dev as usize;
@@ -412,8 +431,7 @@ pub fn read_nvidia_gpu_telemetry() -> NvidiaGpuTelemetry {
     if rc != 0 || temp == 0 || temp >= 150 {
         st.dev_ptr = 0;
         if read_dgpu_power_state() != DgpuPowerState::Active {
-            st.cooldown_until =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+            st.cooldown_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
             return NvidiaGpuTelemetry::default();
         }
         if st.library_inited {
@@ -432,8 +450,7 @@ pub fn read_nvidia_gpu_telemetry() -> NvidiaGpuTelemetry {
         rc = unsafe { (fns.get_temp)(dev, 0, &mut temp) };
         if rc != 0 || temp == 0 || temp >= 150 {
             st.dev_ptr = 0;
-            st.cooldown_until =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+            st.cooldown_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
             return NvidiaGpuTelemetry::default();
         }
     }
@@ -483,8 +500,8 @@ pub fn read_nvidia_gpu_telemetry() -> NvidiaGpuTelemetry {
 
 pub fn reset_gpu_driver() -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-        VK_B, VK_LCONTROL, VK_LSHIFT, VK_LWIN,
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_B,
+        VK_LCONTROL, VK_LSHIFT, VK_LWIN,
     };
 
     let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
@@ -493,7 +510,11 @@ pub fn reset_gpu_driver() -> Result<(), String> {
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    Default::default()
+                },
                 time: 0,
                 dwExtraInfo: 0,
             },

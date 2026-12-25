@@ -62,10 +62,9 @@ pub struct D2dContext {
 
 impl D2dContext {
     pub fn new() -> Result<Self, String> {
-        let factory: ID2D1Factory = unsafe {
-            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
-        }
-        .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
+        let factory: ID2D1Factory =
+            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
+                .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
 
         let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
             .map_err(|e| format!("DWriteCreateFactory failed: {e}"))?;
@@ -75,7 +74,9 @@ impl D2dContext {
 
     pub fn create_target(&self, hwnd: HWND) -> Result<ID2D1HwndRenderTarget, String> {
         let mut rc = RECT::default();
-        unsafe { let _ = GetClientRect(hwnd, &mut rc); }
+        unsafe {
+            let _ = GetClientRect(hwnd, &mut rc);
+        }
         let width = (rc.right - rc.left).max(1) as u32;
         let height = (rc.bottom - rc.top).max(1) as u32;
 
@@ -218,8 +219,9 @@ pub struct Canvas<'a> {
 
 impl<'a> Canvas<'a> {
     pub fn new(ctx: &'a D2dContext, rt: &'a ID2D1RenderTarget) -> Result<Self, String> {
-        let brush = unsafe { rt.CreateSolidColorBrush(&Rgba::new(255, 255, 255, 1.0).to_d2d(), None) }
-            .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
+        let brush =
+            unsafe { rt.CreateSolidColorBrush(&Rgba::new(255, 255, 255, 1.0).to_d2d(), None) }
+                .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
         Ok(Self { ctx, rt, brush })
     }
 
@@ -548,7 +550,9 @@ impl<'a> Canvas<'a> {
             return;
         };
         if right {
-            unsafe { let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); }
+            unsafe {
+                let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            }
         }
         let Some(layout) = self.ctx.text_layout(text, &fmt, w, h) else {
             return;

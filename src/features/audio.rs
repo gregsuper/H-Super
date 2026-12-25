@@ -7,8 +7,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use windows::core::{Interface, GUID, HRESULT, PCWSTR};
 use windows::Win32::Media::Audio::{
-    eCapture, eConsole, eRender, DEVICE_STATE_ACTIVE, IMMDevice, IMMDeviceEnumerator,
-    MMDeviceEnumerator,
+    eCapture, eConsole, eRender, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER,
@@ -171,12 +171,14 @@ extern "system" {
 
 #[repr(C)]
 struct IPropertyStoreVtbl {
-    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    query_interface:
+        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
     add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
     release: unsafe extern "system" fn(*mut c_void) -> u32,
     get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> HRESULT,
     get_at: unsafe extern "system" fn(*mut c_void, u32, *mut PropertyKey) -> HRESULT,
-    get_value: unsafe extern "system" fn(*mut c_void, *const PropertyKey, *mut PropVariant) -> HRESULT,
+    get_value:
+        unsafe extern "system" fn(*mut c_void, *const PropertyKey, *mut PropVariant) -> HRESULT,
 }
 
 const PKEY_FRIENDLY_NAME: PropertyKey = PropertyKey {
@@ -214,7 +216,11 @@ unsafe fn read_prop_string(store_raw: *mut c_void, key: &PropertyKey) -> Option<
         }
         let s = String::from_utf16_lossy(std::slice::from_raw_parts(ws, len));
         let t = s.trim().to_string();
-        if t.is_empty() { None } else { Some(t) }
+        if t.is_empty() {
+            None
+        } else {
+            Some(t)
+        }
     } else {
         None
     };
@@ -224,7 +230,8 @@ unsafe fn read_prop_string(store_raw: *mut c_void, key: &PropertyKey) -> Option<
 
 #[repr(C)]
 struct IMMDeviceVtbl {
-    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    query_interface:
+        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
     add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
     release: unsafe extern "system" fn(*mut c_void) -> u32,
     activate: *const c_void,
@@ -267,7 +274,8 @@ const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f29
 
 #[repr(C)]
 struct IPolicyConfigVtbl {
-    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    query_interface:
+        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
     add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
     release: unsafe extern "system" fn(*mut c_void) -> u32,
     slot3: *const c_void,
@@ -297,42 +305,40 @@ extern "system" {
 }
 
 pub fn list_output_endpoints() -> Vec<AudioEndpoint> {
-    with_com(|| {
-        unsafe {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| format!("MMDeviceEnumerator failed: {e}"))?;
+    with_com(|| unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| format!("MMDeviceEnumerator failed: {e}"))?;
 
-            let default_id = enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .ok()
-                .and_then(|d| read_device_id(&d));
+        let default_id = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .ok()
+            .and_then(|d| read_device_id(&d));
 
-            let col = enumerator
-                .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
-                .map_err(|e| format!("EnumAudioEndpoints failed: {e}"))?;
-            let count = col.GetCount().unwrap_or(0);
-            let mut items = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                if let Ok(dev) = col.Item(i) {
-                    if let Some(id) = read_device_id(&dev) {
-                        let name = read_device_friendly_name(&dev, &id);
-                        let kind = infer_endpoint_kind(&name).to_string();
-                        let is_default = default_id
-                            .as_ref()
-                            .is_some_and(|def| def.eq_ignore_ascii_case(&id));
-                        items.push(AudioEndpoint {
-                            id,
-                            name,
-                            kind,
-                            is_default,
-                        });
-                    }
+        let col = enumerator
+            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+            .map_err(|e| format!("EnumAudioEndpoints failed: {e}"))?;
+        let count = col.GetCount().unwrap_or(0);
+        let mut items = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            if let Ok(dev) = col.Item(i) {
+                if let Some(id) = read_device_id(&dev) {
+                    let name = read_device_friendly_name(&dev, &id);
+                    let kind = infer_endpoint_kind(&name).to_string();
+                    let is_default = default_id
+                        .as_ref()
+                        .is_some_and(|def| def.eq_ignore_ascii_case(&id));
+                    items.push(AudioEndpoint {
+                        id,
+                        name,
+                        kind,
+                        is_default,
+                    });
                 }
             }
-            sort_endpoints(&mut items);
-            Ok(items)
         }
+        sort_endpoints(&mut items);
+        Ok(items)
     })
     .unwrap_or_default()
 }
@@ -396,7 +402,12 @@ pub fn cycle_output_device() -> Result<Option<AudioEndpoint>, String> {
     };
     if endpoints.len() == 1 {
         let ep = endpoints.remove(0);
-        osd_window::post_popup(PopupIcon::Info, ep.name.clone(), Some(t("Only one audio output device")), None);
+        osd_window::post_popup(
+            PopupIcon::Info,
+            ep.name.clone(),
+            Some(t("Only one audio output device")),
+            None,
+        );
         return Ok(Some(ep));
     }
     let target_id = endpoints[next_idx].id.clone();
@@ -406,12 +417,7 @@ pub fn cycle_output_device() -> Result<Option<AudioEndpoint>, String> {
     }
     let detail = format_osd_list(&endpoints, next_idx);
     let chosen = endpoints[next_idx].clone();
-    osd_window::post_popup(
-        PopupIcon::Done,
-        t("Audio output"),
-        Some(detail),
-        None,
-    );
+    osd_window::post_popup(PopupIcon::Done, t("Audio output"), Some(detail), None);
     Ok(Some(chosen))
 }
 
@@ -430,7 +436,8 @@ const SCENE_VALUE_NAME: &str = "{16b04f29-43a8-4bf5-81e8-3a2c52be0913},0";
 
 #[repr(C)]
 struct IRtkAudUServiceVtbl {
-    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    query_interface:
+        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
     add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
     release: unsafe extern "system" fn(*mut c_void) -> u32,
     // IDispatch slots 3..6
@@ -486,7 +493,10 @@ impl RtkClient {
     fn cmd_int(&self, endpoint_id: &str, command: u32, index: i32, in_val: i32) -> Option<i32> {
         unsafe {
             let vtbl = *(self.raw as *const *const IRtkAudUServiceVtbl);
-            let wide: Vec<u16> = endpoint_id.encode_utf16().chain(std::iter::once(0)).collect();
+            let wide: Vec<u16> = endpoint_id
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
             let mut out_val = 0i32;
             let hr = ((*vtbl).service_command_int_with_index)(
                 self.raw,
@@ -704,10 +714,19 @@ mod tests {
 
     #[test]
     fn infers_endpoint_kind_and_maps_mic_scene_codes() {
-        assert_eq!(infer_endpoint_kind("Headphones (Sony WH-1000XM5)"), "Bluetooth");
+        assert_eq!(
+            infer_endpoint_kind("Headphones (Sony WH-1000XM5)"),
+            "Bluetooth"
+        );
         assert_eq!(infer_endpoint_kind("HyperX Cloud Headset"), "Headphones");
-        assert_eq!(infer_endpoint_kind("LG HDR 4K (NVIDIA High Definition Audio)"), "Monitor");
-        assert_eq!(infer_endpoint_kind("Speakers (Realtek(R) Audio)"), "Speakers");
+        assert_eq!(
+            infer_endpoint_kind("LG HDR 4K (NVIDIA High Definition Audio)"),
+            "Monitor"
+        );
+        assert_eq!(
+            infer_endpoint_kind("Speakers (Realtek(R) Audio)"),
+            "Speakers"
+        );
 
         assert_eq!(MicScene::parse("single").unwrap() as i32, 2);
         assert_eq!(MicScene::parse("group").unwrap() as i32, 3);

@@ -113,7 +113,10 @@ mod tests {
         assert_eq!(LaptopVendor::Other.brand_name(), "HONOR");
         assert!(LaptopVendor::Huawei.is_huawei());
         assert!(!LaptopVendor::Honor.is_huawei());
-        assert_eq!(LaptopVendor::Huawei.default_laptop_name(), "HUAWEI MateBook");
+        assert_eq!(
+            LaptopVendor::Huawei.default_laptop_name(),
+            "HUAWEI MateBook"
+        );
         assert_eq!(LaptopVendor::Honor.default_laptop_name(), "HONOR MagicBook");
     }
 }

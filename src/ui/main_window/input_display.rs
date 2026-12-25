@@ -243,15 +243,11 @@ impl MainWindow {
                 }
             }
             MainMsg::DisplayRateHz(opt_hz) => {
-                match opt_hz {
-                    Some(hz) => {
-                        let _ = display::set_auto_rate(false);
-                        let _ = display::set_refresh_rate(hz);
-                    }
-                    None => {
-                        let _ = display::set_auto_rate(true);
-                    }
+                self.error = match opt_hz {
+                    Some(hz) => display::set_refresh_rate(hz),
+                    None => display::set_auto_rate(true),
                 }
+                .err();
                 self.refresh(ctx);
             }
             MainMsg::ToggleSkipAutoRateFullscreen(on) => {
@@ -382,14 +378,34 @@ impl MainWindow {
         let kb = &self.snap.keyboard;
         let cur = kb.current.as_deref();
         let mut bright_rows = vec![
-            choice_row(&t("Off"), None, cur == Some("Off"), c, ctx.message(MainMsg::KbLight("Off"))),
-            choice_row(&t("Dim"), None, cur == Some("Dim"), c, ctx.message(MainMsg::KbLight("Dim"))),
-            choice_row(&t("Bright"), None, cur == Some("Bright"), c, ctx.message(MainMsg::KbLight("Bright"))),
+            choice_row(
+                &t("Off"),
+                None,
+                cur == Some("Off"),
+                c,
+                ctx.message(MainMsg::KbLight("Off")),
+            ),
+            choice_row(
+                &t("Dim"),
+                None,
+                cur == Some("Dim"),
+                c,
+                ctx.message(MainMsg::KbLight("Dim")),
+            ),
+            choice_row(
+                &t("Bright"),
+                None,
+                cur == Some("Bright"),
+                c,
+                ctx.message(MainMsg::KbLight("Bright")),
+            ),
         ];
         if kb.auto_supported {
             bright_rows.push(choice_row(
                 &t("Auto"),
-                Some(&t("Follows the room's light: on in the dark, off in bright light.")),
+                Some(&t(
+                    "Follows the room's light: on in the dark, off in bright light.",
+                )),
                 cur == Some("Auto"),
                 c,
                 ctx.message(MainMsg::KbLight("Auto")),
@@ -397,11 +413,41 @@ impl MainWindow {
         }
 
         let idle_rows = vec![
-            choice_row(&t("Stay on"), None, kb.idle_seconds == 0, c, ctx.message(MainMsg::KbTimeout("0"))),
-            choice_row(&t("After 15 s"), None, kb.idle_seconds == 15, c, ctx.message(MainMsg::KbTimeout("15"))),
-            choice_row(&t("After 30 s"), None, kb.idle_seconds == 30, c, ctx.message(MainMsg::KbTimeout("30"))),
-            choice_row(&t("After 1 min"), None, kb.idle_seconds == 60, c, ctx.message(MainMsg::KbTimeout("60"))),
-            choice_row(&t("After 5 min"), None, kb.idle_seconds == 300, c, ctx.message(MainMsg::KbTimeout("300"))),
+            choice_row(
+                &t("Stay on"),
+                None,
+                kb.idle_seconds == 0,
+                c,
+                ctx.message(MainMsg::KbTimeout("0")),
+            ),
+            choice_row(
+                &t("After 15 s"),
+                None,
+                kb.idle_seconds == 15,
+                c,
+                ctx.message(MainMsg::KbTimeout("15")),
+            ),
+            choice_row(
+                &t("After 30 s"),
+                None,
+                kb.idle_seconds == 30,
+                c,
+                ctx.message(MainMsg::KbTimeout("30")),
+            ),
+            choice_row(
+                &t("After 1 min"),
+                None,
+                kb.idle_seconds == 60,
+                c,
+                ctx.message(MainMsg::KbTimeout("60")),
+            ),
+            choice_row(
+                &t("After 5 min"),
+                None,
+                kb.idle_seconds == 300,
+                c,
+                ctx.message(MainMsg::KbTimeout("300")),
+            ),
         ];
 
         let hours: Vec<String> = (0..24).map(|h| format!("{h:02}:00")).collect();
@@ -466,7 +512,9 @@ impl MainWindow {
             toggle_row(
                 None,
                 &t("Turn off when screen is locked (Win+L)"),
-                Some(&t("Automatically turns off keyboard backlight on lock and restores it on unlock.")),
+                Some(&t(
+                    "Automatically turns off keyboard backlight on lock and restores it on unlock.",
+                )),
                 kb.off_on_lock,
                 kb.supported,
                 c,
@@ -475,7 +523,9 @@ impl MainWindow {
             toggle_row(
                 None,
                 &t("Turn off on low battery (≤ 20%)"),
-                Some(&t("Saves power when battery drops to 20% or below and restores on AC.")),
+                Some(&t(
+                    "Saves power when battery drops to 20% or below and restores on AC.",
+                )),
                 kb.off_on_low_battery,
                 kb.supported,
                 c,
@@ -496,14 +546,18 @@ impl MainWindow {
                 vec![
                     choice_row(
                         &t("Standard F-keys (F5 = reload)"),
-                        Some(&t("F1-F12 work as F-keys. Hold Fn for volume, brightness and so on.")),
+                        Some(&t(
+                            "F1-F12 work as F-keys. Hold Fn for volume, brightness and so on.",
+                        )),
                         fn_cur == Some("Standard") || fn_cur.is_none(),
                         c,
                         ctx.message(MainMsg::FnMode("Standard")),
                     ),
                     choice_row(
                         &t("Media keys (F5 = volume)"),
-                        Some(&t("Keys change volume, brightness and so on. Hold Fn for F1-F12.")),
+                        Some(&t(
+                            "Keys change volume, brightness and so on. Hold Fn for F1-F12.",
+                        )),
                         fn_cur == Some("Media"),
                         c,
                         ctx.message(MainMsg::FnMode("Media")),
@@ -591,8 +645,14 @@ impl MainWindow {
             rows.push(spoiler_row(
                 None,
                 &t("More actions"),
-                Some(&t("Screen off, lock screen, pin window, brightness and media controls")),
-                if expanded { None } else { extra_selected_label.as_deref() },
+                Some(&t(
+                    "Screen off, lock screen, pin window, brightness and media controls",
+                )),
+                if expanded {
+                    None
+                } else {
+                    extra_selected_label.as_deref()
+                },
                 expanded,
                 c,
                 ctx.message(MainMsg::ToggleHotkeyMore(key)),
@@ -699,7 +759,10 @@ impl MainWindow {
                     .vertical_alignment(VerticalAlignment::Center)
                     .grid_column(1)
                     .on_selection_changed(ctx.callback(move |selected| {
-                        MainMsg::CustomBindActionChanged { index: idx, selected }
+                        MainMsg::CustomBindActionChanged {
+                            index: idx,
+                            selected,
+                        }
                     }));
 
                 let del_btn = Button::new()
@@ -924,7 +987,9 @@ impl MainWindow {
                 vec![
                     choice_row(
                         &t("Single person"),
-                        Some(&t("Focuses on the cone in front of the laptop and filters room noise.")),
+                        Some(&t(
+                            "Focuses on the cone in front of the laptop and filters room noise.",
+                        )),
                         cur_scene == Some("Single"),
                         c,
                         ctx.message(MainMsg::SetMicScene("Single")),
@@ -938,7 +1003,9 @@ impl MainWindow {
                     ),
                     choice_row(
                         &t("Surroundings"),
-                        Some(&t("Turns off noise reduction to capture everything around.")),
+                        Some(&t(
+                            "Turns off noise reduction to capture everything around.",
+                        )),
                         cur_scene == Some("Ambient"),
                         c,
                         ctx.message(MainMsg::SetMicScene("Ambient")),
@@ -996,7 +1063,10 @@ impl MainWindow {
             .map(|&hz| {
                 let hzs = hz.to_string();
                 let desc = if hz == highest && rates.len() > 1 {
-                    Some(tf("The panel's fastest rate, {0} Hz: the smoothest motion.", &[&hzs]))
+                    Some(tf(
+                        "The panel's fastest rate, {0} Hz: the smoothest motion.",
+                        &[&hzs],
+                    ))
                 } else if hz == 60 {
                     Some(t("Uses less battery and runs cooler."))
                 } else {
@@ -1077,7 +1147,9 @@ impl MainWindow {
                 ext_rows.push(toggle_row(
                     Some("\u{E706}"),
                     &t("Sync brightness with laptop screen"),
-                    Some(&t("Adjusts external monitor brightness together with the built-in display.")),
+                    Some(&t(
+                        "Adjusts external monitor brightness together with the built-in display.",
+                    )),
                     self.snap.sync_external_brightness,
                     true,
                     c,
@@ -1185,7 +1257,9 @@ impl MainWindow {
             screen_tools.push(toggle_row(
                 Some("\u{E7F4}"),
                 &t("External display only"),
-                Some(&t("Turns off the built-in laptop panel while an external monitor is connected.")),
+                Some(&t(
+                    "Turns off the built-in laptop panel while an external monitor is connected.",
+                )),
                 d.external_only,
                 true,
                 c,
@@ -1208,14 +1282,18 @@ impl MainWindow {
                 ),
                 choice_row(
                     &t("Cool"),
-                    Some(&t("Slightly softens blue light while keeping crisp whites.")),
+                    Some(&t(
+                        "Slightly softens blue light while keeping crisp whites.",
+                    )),
                     d.eye_care == "cool",
                     c,
                     ctx.message(MainMsg::EyeCareMode("cool")),
                 ),
                 choice_row(
                     &t("Standard"),
-                    Some(&t("Balanced blue light filter calibrated to HONOR PC Manager.")),
+                    Some(&t(
+                        "Balanced blue light filter calibrated to HONOR PC Manager.",
+                    )),
                     d.eye_care == "standard",
                     c,
                     ctx.message(MainMsg::EyeCareMode("standard")),
@@ -1244,7 +1322,9 @@ impl MainWindow {
                 ),
                 choice_row(
                     &t("Soft"),
-                    Some(&t("Gently lifts dark areas in games without washing out bright highlights.")),
+                    Some(&t(
+                        "Gently lifts dark areas in games without washing out bright highlights.",
+                    )),
                     d.shadow_boost == "soft",
                     c,
                     ctx.message(MainMsg::ShadowBoost("soft")),
@@ -1264,7 +1344,9 @@ impl MainWindow {
         let mut icc_rows = vec![action_row(
             Some("\u{E790}"),
             &t("Load .icc / .icm profile"),
-            Some(&t("Applies a custom per-user Windows color profile on Intel, AMD or NVIDIA.")),
+            Some(&t(
+                "Applies a custom per-user Windows color profile on Intel, AMD or NVIDIA.",
+            )),
             d.custom_icc_name.as_deref(),
             c,
             ctx.message(MainMsg::PickIccProfile),

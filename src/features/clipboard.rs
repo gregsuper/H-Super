@@ -304,7 +304,11 @@ fn decode_dib_to_image(dib: Vec<u8>) -> Option<ClipboardImage> {
     let top_down = raw_h < 0;
 
     // BI_BITFIELDS (3) adds 12 bytes of masks right after a 40-byte BITMAPINFOHEADER
-    let extra_masks = if header_size == 40 && compression == 3 { 12 } else { 0 };
+    let extra_masks = if header_size == 40 && compression == 3 {
+        12
+    } else {
+        0
+    };
     let pixel_offset = header_size + extra_masks + clr_used * 4;
     let stride = ((width as usize) * (bpp as usize)).div_ceil(32) * 4;
     if pixel_offset + stride * (height as usize) > dib.len() {
@@ -320,7 +324,11 @@ fn decode_dib_to_image(dib: Vec<u8>) -> Option<ClipboardImage> {
     let bytes_per_px = (bpp / 8) as usize;
     for ty in 0..th {
         let sy = ((ty as f32 / th as f32) * height as f32).min((height - 1) as f32) as usize;
-        let dib_row = if top_down { sy } else { (height as usize) - 1 - sy };
+        let dib_row = if top_down {
+            sy
+        } else {
+            (height as usize) - 1 - sy
+        };
         let row_start = pixel_offset + dib_row * stride;
         for tx in 0..tw {
             let sx = ((tx as f32 / tw as f32) * width as f32).min((width - 1) as f32) as usize;
@@ -337,7 +345,12 @@ fn decode_dib_to_image(dib: Vec<u8>) -> Option<ClipboardImage> {
 
     // Fast FNV-1a hash of thumbnail + dimensions for deduplication
     let mut hash: u64 = 0xcbf29ce484222325;
-    for b in width.to_le_bytes().iter().chain(&height.to_le_bytes()).chain(thumb.iter()) {
+    for b in width
+        .to_le_bytes()
+        .iter()
+        .chain(&height.to_le_bytes())
+        .chain(thumb.iter())
+    {
         hash ^= *b as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }
@@ -364,8 +377,8 @@ fn set_clipboard_text(text: &str) -> Result<(), String> {
     let byte_len = wide.len() * 2;
 
     unsafe {
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len)
-            .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
+        let hmem =
+            GlobalAlloc(GMEM_MOVEABLE, byte_len).map_err(|e| format!("GlobalAlloc failed: {e}"))?;
         let ptr = GlobalLock(hmem) as *mut u16;
         if ptr.is_null() {
             return Err("GlobalLock failed".into());
@@ -375,10 +388,7 @@ fn set_clipboard_text(text: &str) -> Result<(), String> {
 
         OpenClipboard(None).map_err(|e| format!("OpenClipboard failed: {e}"))?;
         let _ = EmptyClipboard();
-        let res = SetClipboardData(
-            CF_UNICODETEXT,
-            windows::Win32::Foundation::HANDLE(hmem.0),
-        );
+        let res = SetClipboardData(CF_UNICODETEXT, windows::Win32::Foundation::HANDLE(hmem.0));
         let _ = CloseClipboard();
         res.map_err(|e| format!("SetClipboardData failed: {e}"))?;
     }
@@ -451,7 +461,10 @@ mod tests {
         assert_eq!(img.width, 8);
         assert_eq!(img.height, 8);
         assert!(img.thumb_w > 0 && img.thumb_h > 0);
-        assert_eq!(img.thumb_bgra.len(), (img.thumb_w * img.thumb_h * 4) as usize);
+        assert_eq!(
+            img.thumb_bgra.len(),
+            (img.thumb_w * img.thumb_h * 4) as usize
+        );
         assert_ne!(img.hash, 0);
     }
 

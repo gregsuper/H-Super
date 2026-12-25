@@ -18,7 +18,12 @@ pub fn log_path() -> PathBuf {
     let app_logs = crate::maintenance::installer::install_dir().join("Logs");
     if fs::create_dir_all(&app_logs).is_ok() {
         let candidate = app_logs.join("HSuper.log");
-        if OpenOptions::new().create(true).append(true).open(&candidate).is_ok() {
+        if OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&candidate)
+            .is_ok()
+        {
             return candidate;
         }
     }
@@ -75,13 +80,14 @@ pub fn tail(max_lines: usize) -> String {
     lines[start..].join("\n")
 }
 
-unsafe extern "system" fn unhandled_exception_filter(
-    info_ptr: *const EXCEPTION_POINTERS,
-) -> i32 {
+unsafe extern "system" fn unhandled_exception_filter(info_ptr: *const EXCEPTION_POINTERS) -> i32 {
     let (code, addr) = if !info_ptr.is_null() {
         let rec = (*info_ptr).ExceptionRecord;
         if !rec.is_null() {
-            ((*rec).ExceptionCode.0 as u32, (*rec).ExceptionAddress as usize)
+            (
+                (*rec).ExceptionCode.0 as u32,
+                (*rec).ExceptionAddress as usize,
+            )
         } else {
             (0, 0)
         }

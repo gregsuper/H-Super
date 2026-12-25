@@ -9,7 +9,9 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
 };
 use windows::Win32::Foundation::{BOOL, HANDLE, LPARAM, RECT};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+};
 
 const MC_CAPS_BRIGHTNESS: u32 = 0x0000_0002;
 
@@ -38,11 +40,7 @@ extern "system" {
         monitors: *mut PhysicalMonitor,
     ) -> i32;
     fn DestroyPhysicalMonitors(array_size: u32, monitors: *const PhysicalMonitor) -> i32;
-    fn GetMonitorCapabilities(
-        h_monitor: HANDLE,
-        caps: *mut u32,
-        color_temps: *mut u32,
-    ) -> i32;
+    fn GetMonitorCapabilities(h_monitor: HANDLE, caps: *mut u32, color_temps: *mut u32) -> i32;
     fn GetMonitorBrightness(
         h_monitor: HANDLE,
         min_b: *mut u32,
@@ -99,9 +97,7 @@ fn resolve_monitor_name(friendly: &str, desc: &str) -> String {
         return f.to_string();
     }
     let d = desc.trim();
-    if !d.is_empty()
-        && !d.eq_ignore_ascii_case("Generic PnP Monitor")
-        && d != "通用即插即用监视器"
+    if !d.is_empty() && !d.eq_ignore_ascii_case("Generic PnP Monitor") && d != "通用即插即用监视器"
     {
         return d.to_string();
     }
@@ -227,8 +223,11 @@ pub fn probe_all() -> Vec<ExternalMonitor> {
         if !source_paths.is_empty() && source_paths.iter().all(|p| p.is_internal) {
             continue;
         }
-        let external_paths: Vec<&ActiveExternalPath> =
-            source_paths.iter().copied().filter(|p| !p.is_internal).collect();
+        let external_paths: Vec<&ActiveExternalPath> = source_paths
+            .iter()
+            .copied()
+            .filter(|p| !p.is_internal)
+            .collect();
         if external_paths.is_empty() {
             continue;
         }
@@ -322,7 +321,11 @@ pub fn probe_all() -> Vec<ExternalMonitor> {
     results
 }
 
-pub fn set_brightness(device_name: &str, physical_index: usize, percent: u32) -> Result<u32, String> {
+pub fn set_brightness(
+    device_name: &str,
+    physical_index: usize,
+    percent: u32,
+) -> Result<u32, String> {
     let clamped = percent.min(100);
     for (hm, name) in collect_monitor_handles() {
         if !name.eq_ignore_ascii_case(device_name) {
@@ -341,7 +344,8 @@ pub fn set_brightness(device_name: &str, physical_index: usize, percent: u32) ->
 
         let handle = physicals[physical_index].handle;
         let (mut min_b, mut cur_b, mut max_b) = (0u32, 0u32, 0u32);
-        let res = if unsafe { GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) } == 0
+        let res = if unsafe { GetMonitorBrightness(handle, &mut min_b, &mut cur_b, &mut max_b) }
+            == 0
             || max_b <= min_b
         {
             Err("Monitor did not report brightness range".into())

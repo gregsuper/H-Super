@@ -342,12 +342,7 @@ impl MainWindow {
                 self.info = None;
                 let done = ctx.completion();
                 std::thread::spawn(move || {
-                    let res = if win32::is_elevated() {
-                        crate::features::gpu_mux::apply_mode(mode)
-                    } else {
-                        privileged::run_action("gpu-mode", mode, true)
-                            .map(|_| mode == "Discrete")
-                    };
+                    let res = privileged::apply_gpu_mode(mode);
                     let _ = done.complete(MainMsg::GpuModeDone(res));
                 });
             }
@@ -381,10 +376,8 @@ impl MainWindow {
                 if self.gpu_oc_in_flight {
                     self.gpu_oc_queued = Some((c_mhz, m_mhz));
                 } else {
-                    self.gpu_oc_timer = Some(ctx.set_timeout(
-                        Duration::from_millis(250),
-                        MainMsg::FlushGpuOc,
-                    ));
+                    self.gpu_oc_timer =
+                        Some(ctx.set_timeout(Duration::from_millis(250), MainMsg::FlushGpuOc));
                 }
             }
             MainMsg::FlushGpuOc => {
@@ -563,7 +556,9 @@ impl MainWindow {
             charge_extras.push(toggle_row(
                 None,
                 &t("Charge Turbo"),
-                Some(&t("Faster charging when supported by BIOS; generates extra heat.")),
+                Some(&t(
+                    "Faster charging when supported by BIOS; generates extra heat.",
+                )),
                 s.charge.turbo_enabled,
                 true,
                 c,
@@ -638,7 +633,9 @@ impl MainWindow {
             toggle_row(
                 None,
                 &t("Battery Auto-Saver"),
-                Some(&t("Automatically reduces power draw on battery and restores settings on AC.")),
+                Some(&t(
+                    "Automatically reduces power draw on battery and restores settings on AC.",
+                )),
                 pt.auto_saver_enabled,
                 true,
                 c,
@@ -716,7 +713,9 @@ impl MainWindow {
                 ),
                 choice_row(
                     &t("Performance§honor"),
-                    Some(&t("Unlocks higher power limits on AC power (requires 20% battery).")),
+                    Some(&t(
+                        "Unlocks higher power limits on AC power (requires 20% battery).",
+                    )),
                     p.honor_mode == "Performance",
                     c,
                     ctx.message(MainMsg::PerfMode("Performance")),
@@ -725,7 +724,9 @@ impl MainWindow {
             if p.hunter_supported {
                 perf_rows.push(choice_row(
                     &t("Hunter"),
-                    Some(&t("Maximum performance mode on models with 3 modes (Fn+P).")),
+                    Some(&t(
+                        "Maximum performance mode on models with 3 modes (Fn+P).",
+                    )),
                     p.honor_mode == "Hunter",
                     c,
                     ctx.message(MainMsg::PerfMode("Hunter")),
@@ -747,7 +748,9 @@ impl MainWindow {
                 })
             } else if p.hunter_supported && self.snap.sensors.charger_watts.is_some_and(|w| w < 90)
             {
-                Some(t("Connect the original high-wattage charger to use Hunter mode."))
+                Some(t(
+                    "Connect the original high-wattage charger to use Hunter mode.",
+                ))
             } else {
                 None
             };
@@ -778,21 +781,27 @@ impl MainWindow {
                 vec![
                     choice_row(
                         &t("Best power efficiency"),
-                        Some(&t("Longest battery life, quiet and cool; apps may feel slower.")),
+                        Some(&t(
+                            "Longest battery life, quiet and cool; apps may feel slower.",
+                        )),
                         win_cur == "Efficiency",
                         c,
                         ctx.message(MainMsg::WinPowerMode("Efficiency")),
                     ),
                     choice_row(
                         &t("Balanced"),
-                        Some(&t("Speed when needed, savings when not. Right for most of the time.")),
+                        Some(&t(
+                            "Speed when needed, savings when not. Right for most of the time.",
+                        )),
                         win_cur == "Balanced",
                         c,
                         ctx.message(MainMsg::WinPowerMode("Balanced")),
                     ),
                     choice_row(
                         &t("Best performance"),
-                        Some(&t("Full speed for heavy work and games; uses more power and gets warmer.")),
+                        Some(&t(
+                            "Full speed for heavy work and games; uses more power and gets warmer.",
+                        )),
                         win_cur == "Performance",
                         c,
                         ctx.message(MainMsg::WinPowerMode("Performance")),
@@ -854,7 +863,9 @@ impl MainWindow {
             vec![
                 choice_row(
                     &t("Max battery"),
-                    Some(&t("Keeps Intel/AMD integrated graphics in power-saving mode.")),
+                    Some(&t(
+                        "Keeps Intel/AMD integrated graphics in power-saving mode.",
+                    )),
                     cur_igpu == "battery",
                     c,
                     ctx.message(MainMsg::IgpuMode("battery")),
@@ -868,7 +879,9 @@ impl MainWindow {
                 ),
                 choice_row(
                     &t("Max performance"),
-                    Some(&t("Prioritizes iGPU clocks for smoother UI and light gaming.")),
+                    Some(&t(
+                        "Prioritizes iGPU clocks for smoother UI and light gaming.",
+                    )),
                     cur_igpu == "performance",
                     c,
                     ctx.message(MainMsg::IgpuMode("performance")),
@@ -880,7 +893,9 @@ impl MainWindow {
             out.push(grouped_card(vec![toggle_row(
                 Some("\u{E945}"),
                 &t("BIOS Power Unlock"),
-                Some(&t("Unlocks extended BIOS power limits (0x04 0x0F) on supported models.")),
+                Some(&t(
+                    "Unlocks extended BIOS power limits (0x04 0x0F) on supported models.",
+                )),
                 self.snap.power_unlock_enabled,
                 true,
                 c,
@@ -923,7 +938,11 @@ impl MainWindow {
             ap_rows.push(action_row(
                 Some("\u{E74D}"),
                 &rule.exe_name,
-                if desc.is_empty() { None } else { Some(desc.as_str()) },
+                if desc.is_empty() {
+                    None
+                } else {
+                    Some(desc.as_str())
+                },
                 Some(&t("Remove")),
                 c,
                 ctx.message(MainMsg::RemoveAppProfile(rule.exe_name.clone())),
@@ -978,7 +997,9 @@ impl MainWindow {
             grouped_card(vec![toggle_row(
                 Some("\u{E945}"),
                 &t("Turbo fan"),
-                Some(&t("Runs both fans at full speed immediately for maximum cooling.")),
+                Some(&t(
+                    "Runs both fans at full speed immediately for maximum cooling.",
+                )),
                 cs.fan_full,
                 true,
                 c,
@@ -991,7 +1012,9 @@ impl MainWindow {
             let mut curve_rows = vec![toggle_row(
                 Some("\u{E9D9}"),
                 &t("Use custom fan curve"),
-                Some(&t("Overrides the BIOS fan table with your own temperature-to-speed curve.")),
+                Some(&t(
+                    "Overrides the BIOS fan table with your own temperature-to-speed curve.",
+                )),
                 cs.custom_curve_enabled,
                 !cs.fan_full,
                 c,
@@ -1066,7 +1089,9 @@ impl MainWindow {
         let mut diag_rows = vec![action_row(
             Some("\u{E9D9}"),
             &t("Analyze fan noise"),
-            Some(&t("Checks dGPU sleep state, CPU min state, PCIe ASPM, and background load.")),
+            Some(&t(
+                "Checks dGPU sleep state, CPU min state, PCIe ASPM, and background load.",
+            )),
             Some(&diag_btn),
             c,
             ctx.message(MainMsg::RunFanDiagnostics),
@@ -1088,13 +1113,7 @@ impl MainWindow {
                         ctx.message(MainMsg::ApplyFanDiagFix(fix_id.clone())),
                     ));
                 } else {
-                    diag_rows.push(info_row(
-                        Some(icon),
-                        &f.title,
-                        Some(&f.detail),
-                        None,
-                        c,
-                    ));
+                    diag_rows.push(info_row(Some(icon), &f.title, Some(&f.detail), None, c));
                 }
             }
         }
@@ -1318,7 +1337,10 @@ impl MainWindow {
         if let Some(limits) = oc.power_limits {
             use crate::features::gpu_oc::{CPU_MIN_W, TGP_MIN_W};
             let range = |min: u32, max: u32| {
-                tf("Range {0} to {1} W (step 5 W).", &[&min.to_string(), &max.to_string()])
+                tf(
+                    "Range {0} to {1} W (step 5 W).",
+                    &[&min.to_string(), &max.to_string()],
+                )
             };
             let pwr_ok = oc.dgpu_active && !self.gpu_switching && !self.gpu_power_pending;
             let mut pwr_rows = Vec::new();
@@ -1360,7 +1382,9 @@ impl MainWindow {
                     c,
                     ctx.message(MainMsg::GpuPowerLimits {
                         tgp,
-                        temp: temp.saturating_sub(1).max(crate::features::gpu_oc::TEMP_MIN_C),
+                        temp: temp
+                            .saturating_sub(1)
+                            .max(crate::features::gpu_oc::TEMP_MIN_C),
                         cpu,
                     }),
                     ctx.message(MainMsg::GpuPowerLimits {
@@ -1399,27 +1423,26 @@ impl MainWindow {
             } else {
                 t("Power limits could not be verified for this laptop.")
             };
-            out.push(grouped_card(vec![info_row(Some("\u{E946}"), &reason, None, None, c)]));
+            out.push(grouped_card(vec![info_row(
+                Some("\u{E946}"),
+                &reason,
+                None,
+                None,
+                c,
+            )]));
         }
 
         // NVIDIA driver settings (Global FPS limit + Power management mode)
         out.push(section_title(&t("NVIDIA driver settings")));
         let choices = crate::features::gpu_oc::FPS_LIMIT_CHOICES;
         let cur_fps = oc.fps_limit;
-        let fps_idx = choices
-            .iter()
-            .position(|&v| v == cur_fps)
-            .unwrap_or(0);
+        let fps_idx = choices.iter().position(|&v| v == cur_fps).unwrap_or(0);
         let fps_label = if cur_fps == 0 {
             t("Off")
         } else {
             format!("{cur_fps} FPS")
         };
-        let dec_fps = if fps_idx > 0 {
-            choices[fps_idx - 1]
-        } else {
-            0
-        };
+        let dec_fps = if fps_idx > 0 { choices[fps_idx - 1] } else { 0 };
         let inc_fps = if fps_idx + 1 < choices.len() {
             choices[fps_idx + 1]
         } else {
@@ -1437,7 +1460,9 @@ impl MainWindow {
         drv_rows.extend([
             stepper_row(
                 &t("Global FPS limit"),
-                Some(&t("Caps frame rate in games and menus to reduce heat and noise.")),
+                Some(&t(
+                    "Caps frame rate in games and menus to reduce heat and noise.",
+                )),
                 &fps_label,
                 oc_ok && fps_idx > 0,
                 oc_ok && fps_idx + 1 < choices.len(),
@@ -1447,7 +1472,9 @@ impl MainWindow {
             ),
             choice_row(
                 &t("NVIDIA power: Optimal"),
-                Some(&t("Saves power on desktop and boosts automatically in games.")),
+                Some(&t(
+                    "Saves power on desktop and boosts automatically in games.",
+                )),
                 oc.nv_power_mode != "max",
                 c,
                 ctx.message(MainMsg::NvPowerMode("optimal")),

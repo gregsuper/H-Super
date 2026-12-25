@@ -1,13 +1,13 @@
 use super::to_wide;
-use std::ptr::null_mut;
 use crate::native::registry;
+use std::ptr::null_mut;
 use windows::core::PCWSTR;
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
-    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
-    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
-    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
-    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
+    DISPLAYCONFIG_ADAPTER_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
+    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+    DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, DISPLAYCONFIG_PATH_INFO,
     DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
 };
@@ -62,28 +62,7 @@ pub struct BuiltInDisplay {
 }
 
 pub fn find_builtin_display() -> Option<BuiltInDisplay> {
-    let mut path_count = 0u32;
-    let mut mode_count = 0u32;
-    if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count) }.0 != 0 {
-        return None;
-    }
-    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
-    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
-    if unsafe {
-        QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut path_count,
-            paths.as_mut_ptr(),
-            &mut mode_count,
-            modes.as_mut_ptr(),
-            None,
-        )
-    }
-    .0 != 0
-    {
-        return None;
-    }
-    let active_paths: Vec<_> = paths.into_iter().take(path_count as usize).collect();
+    let active_paths = query_active_display_paths().ok()?;
     let mut fallback: Option<BuiltInDisplay> = None;
     let resolve_source = |path: &DISPLAYCONFIG_PATH_INFO| -> Option<BuiltInDisplay> {
         let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
@@ -97,7 +76,11 @@ pub fn find_builtin_display() -> Option<BuiltInDisplay> {
         };
         if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } == 0 {
             let gdi = String::from_utf16_lossy(
-                source.viewGdiDeviceName.split(|&c| c == 0).next().unwrap_or(&[]),
+                source
+                    .viewGdiDeviceName
+                    .split(|&c| c == 0)
+                    .next()
+                    .unwrap_or(&[]),
             );
             Some(BuiltInDisplay {
                 gdi_name: gdi,
@@ -138,6 +121,95 @@ pub fn find_builtin_display() -> Option<BuiltInDisplay> {
     fallback
 }
 
+fn query_active_display_paths() -> Result<Vec<DISPLAYCONFIG_PATH_INFO>, String> {
+    let mut path_count = 0u32;
+    let mut mode_count = 0u32;
+    let rc_size = unsafe {
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+    }
+    .0;
+    if rc_size != 0 {
+        return Err(format!("GetDisplayConfigBufferSizes failed ({rc_size})"));
+    }
+    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+    let rc_query = unsafe {
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        )
+    }
+    .0;
+    if rc_query != 0 {
+        return Err(format!("QueryDisplayConfig failed ({rc_query})"));
+    }
+    paths.truncate(path_count as usize);
+    Ok(paths)
+}
+
+/// Returns `Ok(true)` if any currently active display output is driven by an NVIDIA (`VEN_10DE`) adapter.
+/// Fails closed (`Err`) if active display paths or any adapter name cannot be verified.
+pub fn has_active_nvidia_display() -> Result<bool, String> {
+    let active_paths = query_active_display_paths()?;
+    let mut luids: Vec<(u32, i32)> = Vec::with_capacity(active_paths.len() * 2);
+    for path in &active_paths {
+        for luid in [path.targetInfo.adapterId, path.sourceInfo.adapterId] {
+            luids.push((luid.LowPart, luid.HighPart));
+        }
+    }
+    check_active_nvidia_adapters(&luids, |(low, high)| {
+        let mut adapter = DISPLAYCONFIG_ADAPTER_NAME {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
+                size: std::mem::size_of::<DISPLAYCONFIG_ADAPTER_NAME>() as u32,
+                adapterId: LUID {
+                    LowPart: low,
+                    HighPart: high,
+                },
+                id: 0,
+            },
+            ..Default::default()
+        };
+        let rc = unsafe { DisplayConfigGetDeviceInfo(&mut adapter.header) };
+        if rc == 0 {
+            Ok(adapter.adapterDevicePath.to_vec())
+        } else {
+            Err(rc)
+        }
+    })
+}
+
+fn check_active_nvidia_adapters<F>(
+    luids: &[(u32, i32)],
+    mut read_adapter: F,
+) -> Result<bool, String>
+where
+    F: FnMut((u32, i32)) -> Result<Vec<u16>, i32>,
+{
+    let mut checked_luids: Vec<(u32, i32)> = Vec::new();
+    for &key in luids {
+        if checked_luids.contains(&key) {
+            continue;
+        }
+        checked_luids.push(key);
+        let raw =
+            read_adapter(key).map_err(|rc| format!("DisplayConfigGetDeviceInfo failed ({rc})"))?;
+        if is_nvidia_adapter_path_utf16(&raw) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_nvidia_adapter_path_utf16(raw: &[u16]) -> bool {
+    let dev_path = String::from_utf16_lossy(raw.split(|&c| c == 0).next().unwrap_or(&[]));
+    dev_path.to_ascii_lowercase().contains("ven_10de")
+}
+
 pub fn display_rates() -> (Option<u32>, Vec<u32>) {
     let Some(panel) = find_builtin_display() else {
         return (None, Vec::new());
@@ -147,7 +219,11 @@ pub fn display_rates() -> (Option<u32>, Vec<u32>) {
         dmSize: std::mem::size_of::<DEVMODEW>() as u16,
         ..Default::default()
     };
-    let current = if unsafe { EnumDisplaySettingsW(PCWSTR(wgdi.as_ptr()), ENUM_CURRENT_SETTINGS, &mut cur_mode) }.as_bool() {
+    let current = if unsafe {
+        EnumDisplaySettingsW(PCWSTR(wgdi.as_ptr()), ENUM_CURRENT_SETTINGS, &mut cur_mode)
+    }
+    .as_bool()
+    {
         Some(cur_mode.dmDisplayFrequency)
     } else {
         None
@@ -162,11 +238,23 @@ pub fn display_rates() -> (Option<u32>, Vec<u32>) {
             dmSize: std::mem::size_of::<DEVMODEW>() as u16,
             ..Default::default()
         };
-        if !unsafe { EnumDisplaySettingsW(PCWSTR(wgdi.as_ptr()), windows::Win32::Graphics::Gdi::ENUM_DISPLAY_SETTINGS_MODE(idx), &mut mode) }.as_bool() {
+        if !unsafe {
+            EnumDisplaySettingsW(
+                PCWSTR(wgdi.as_ptr()),
+                windows::Win32::Graphics::Gdi::ENUM_DISPLAY_SETTINGS_MODE(idx),
+                &mut mode,
+            )
+        }
+        .as_bool()
+        {
             break;
         }
-        let same_res = cur_w == 0 || cur_h == 0 || (mode.dmPelsWidth == cur_w && mode.dmPelsHeight == cur_h);
-        if same_res && mode.dmDisplayFrequency >= 40 && !available.contains(&mode.dmDisplayFrequency) {
+        let same_res =
+            cur_w == 0 || cur_h == 0 || (mode.dmPelsWidth == cur_w && mode.dmPelsHeight == cur_h);
+        if same_res
+            && mode.dmDisplayFrequency >= 40
+            && !available.contains(&mode.dmDisplayFrequency)
+        {
             available.push(mode.dmDisplayFrequency);
         }
         idx += 1;
@@ -181,16 +269,26 @@ pub fn display_rates() -> (Option<u32>, Vec<u32>) {
 }
 
 pub fn set_display_refresh_rate(hz: u32) -> Result<(), String> {
+    change_display_refresh_rate(hz, true)
+}
+
+pub fn set_temporary_refresh_rate(hz: u32) -> Result<(), String> {
+    change_display_refresh_rate(hz, false)
+}
+
+fn change_display_refresh_rate(hz: u32, persist: bool) -> Result<(), String> {
     let panel = find_builtin_display().ok_or_else(|| "Built-in display not found".to_string())?;
     let wgdi = to_wide(&panel.gdi_name);
     let mut mode = DEVMODEW {
         dmSize: std::mem::size_of::<DEVMODEW>() as u16,
         ..Default::default()
     };
-    if !unsafe { EnumDisplaySettingsW(PCWSTR(wgdi.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool() {
+    if !unsafe { EnumDisplaySettingsW(PCWSTR(wgdi.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode) }
+        .as_bool()
+    {
         return Err("Failed to query current display settings".into());
     }
-    if mode.dmDisplayFrequency == hz {
+    if mode.dmDisplayFrequency == hz && !persist {
         return Ok(());
     }
     mode.dmDisplayFrequency = hz;
@@ -200,12 +298,19 @@ pub fn set_display_refresh_rate(hz: u32) -> Result<(), String> {
             PCWSTR(wgdi.as_ptr()),
             Some(&mode),
             HWND::default(),
-            CDS_UPDATEREGISTRY,
+            if persist {
+                CDS_UPDATEREGISTRY
+            } else {
+                Default::default()
+            },
             None,
         )
     };
     if res.0 != 0 {
-        return Err(format!("ChangeDisplaySettingsExW refused rate {hz} Hz (code {})", res.0));
+        return Err(format!(
+            "ChangeDisplaySettingsExW refused rate {hz} Hz (code {})",
+            res.0
+        ));
     }
     Ok(())
 }
@@ -234,7 +339,6 @@ pub fn is_hdr_active() -> bool {
     };
     unsafe { DisplayConfigGetDeviceInfo(&mut info.header) == 0 && (info.flags & 0b110) == 0b010 }
 }
-
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -268,7 +372,6 @@ pub fn apps_use_light_theme() -> bool {
 pub fn apply_dwm_window_theme(hwnd: isize, dark: bool, backdrop: &str) {
     apply_dwm_backdrop(hwnd, dark, backdrop);
 }
-
 
 pub fn tap_key(vk: u16) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -478,7 +581,9 @@ where
     F: FnOnce(&windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume) -> Result<T, String>,
 {
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-    use windows::Win32::Media::Audio::{eCapture, eConsole, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::Media::Audio::{
+        eCapture, eConsole, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
@@ -515,8 +620,7 @@ pub fn is_default_mic_muted() -> Option<bool> {
 
 pub fn set_default_mic_muted(muted: bool) -> Result<bool, String> {
     with_default_mic_volume(|vol| {
-        unsafe { vol.SetMute(muted, null_mut()) }
-            .map_err(|e| format!("SetMute failed: {e}"))?;
+        unsafe { vol.SetMute(muted, null_mut()) }.map_err(|e| format!("SetMute failed: {e}"))?;
         Ok(muted)
     })
 }
@@ -527,8 +631,7 @@ pub fn toggle_default_mic_mute() -> Result<bool, String> {
             .map_err(|e| format!("GetMute failed: {e}"))?
             .as_bool();
         let next = !current;
-        unsafe { vol.SetMute(next, null_mut()) }
-            .map_err(|e| format!("SetMute failed: {e}"))?;
+        unsafe { vol.SetMute(next, null_mut()) }.map_err(|e| format!("SetMute failed: {e}"))?;
         Ok(next)
     })
 }
@@ -541,11 +644,61 @@ pub fn is_fullscreen_app_active() -> bool {
     };
     unsafe {
         match SHQueryUserNotificationState() {
-            Ok(state) => {
-                state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE
-            }
+            Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE,
             Err(_) => false,
         }
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wide_z(s: &str) -> Vec<u16> {
+        let mut v: Vec<u16> = s.encode_utf16().collect();
+        v.push(0);
+        // Trailing garbage after NUL must be ignored
+        v.extend("ven_10de".encode_utf16());
+        v
+    }
+
+    #[test]
+    fn detects_nvidia_adapter_paths_and_ignores_other_vendors_or_trailing_garbage() {
+        assert!(is_nvidia_adapter_path_utf16(&wide_z(
+            r"\\?\PCI#VEN_10DE&DEV_2D19&SUBSYS_1234"
+        )));
+        assert!(is_nvidia_adapter_path_utf16(&wide_z(
+            r"\\?\pci#ven_10de&dev_28e0"
+        )));
+        assert!(!is_nvidia_adapter_path_utf16(&wide_z(
+            r"\\?\PCI#VEN_8086&DEV_7D51&SUBSYS_1234"
+        )));
+        assert!(!is_nvidia_adapter_path_utf16(&wide_z(
+            r"\\?\PCI#VEN_1002&DEV_150E"
+        )));
+        assert!(!is_nvidia_adapter_path_utf16(&[0]));
+    }
+
+    #[test]
+    fn fails_closed_when_any_active_adapter_query_fails() {
+        let luids = [(1u32, 0i32), (2u32, 0i32), (1u32, 0i32)];
+        // One adapter fails among multiple -> must return Err, never Ok(false)
+        let res = check_active_nvidia_adapters(&luids, |key| match key.0 {
+            1 => Ok(wide_z(r"\\?\PCI#VEN_8086&DEV_7D51")),
+            _ => Err(5),
+        });
+        assert!(res.is_err());
+
+        // All adapters verified non-NVIDIA -> Ok(false)
+        let ok_non_nv =
+            check_active_nvidia_adapters(&luids, |_| Ok(wide_z(r"\\?\PCI#VEN_8086&DEV_7D51")));
+        assert_eq!(ok_non_nv, Ok(false));
+
+        // Any verified NVIDIA adapter -> Ok(true)
+        let ok_nv = check_active_nvidia_adapters(&luids, |key| match key.0 {
+            1 => Ok(wide_z(r"\\?\PCI#VEN_8086&DEV_7D51")),
+            _ => Ok(wide_z(r"\\?\PCI#VEN_10DE&DEV_2D19")),
+        });
+        assert_eq!(ok_nv, Ok(true));
+    }
+}

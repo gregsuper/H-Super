@@ -130,7 +130,8 @@ pub fn evaluate_findings(
         findings.push(DiagnosticFinding {
             severity: "warning".into(),
             title: "PCIe ASPM is disabled on battery".into(),
-            detail: "Disabling PCIe Link State Power Management increases idle wattage and heat.".into(),
+            detail: "Disabling PCIe Link State Power Management increases idle wattage and heat."
+                .into(),
             fix_id: Some("fix-pcie-aspm".into()),
         });
     }

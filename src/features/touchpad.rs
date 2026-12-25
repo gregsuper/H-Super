@@ -38,7 +38,8 @@ fn build_report(report_len: usize, cmd: TouchpadCmd, value: u8) -> Vec<u8> {
 }
 
 pub fn send(cmd: TouchpadCmd, value: u8) -> Result<(), String> {
-    let dev = find_control().ok_or_else(|| "There is no HONOR touchpad on this laptop.".to_string())?;
+    let dev =
+        find_control().ok_or_else(|| "There is no HONOR touchpad on this laptop.".to_string())?;
     let report = build_report(usize::from(dev.output_report_len), cmd, value);
     win32::write_hid_report(&dev.path, &report)
 }
@@ -213,14 +214,15 @@ pub fn start_event_listeners() {
                             let _ = win32::open_shell_target("ms-screenclip:");
                         }
                     }
-                    0x08 | 0x09 if buf[2] == 0
-                        && registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.WindowCorners")
-                            .unwrap_or(false)
-                            && last_corner.elapsed().as_millis() >= 400
-                        => {
-                            last_corner = std::time::Instant::now();
-                            win32::handle_active_window_corner(buf[1] == 0x08);
-                        }
+                    0x08 | 0x09
+                        if buf[2] == 0
+                            && registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.WindowCorners")
+                                .unwrap_or(false)
+                            && last_corner.elapsed().as_millis() >= 400 =>
+                    {
+                        last_corner = std::time::Instant::now();
+                        win32::handle_active_window_corner(buf[1] == 0x08);
+                    }
                     _ => {}
                 }
             }
@@ -256,7 +258,10 @@ mod tests {
         assert_eq!(parse_press("MoreSensitive").unwrap(), (1, "MoreSensitive"));
         assert!(parse_press("extreme").is_err());
 
-        assert_eq!(parse_edge("brightness").unwrap().1, "Touchpad.Edge.Brightness");
+        assert_eq!(
+            parse_edge("brightness").unwrap().1,
+            "Touchpad.Edge.Brightness"
+        );
         assert_eq!(parse_edge("VOLUME").unwrap().1, "Touchpad.Edge.Volume");
         assert!(parse_edge("top").is_err());
     }

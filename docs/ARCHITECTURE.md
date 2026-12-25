@@ -4,7 +4,7 @@
 
 ## Goals
 
-- **Zero runtime bloat**: No .NET runtime, no Electron, no WebView2, and no background Windows services. One ~3.1 MB `HSuper.exe` handles the UI, tray, OSD, metrics, installer, and elevated helper modes.
+- **Zero runtime bloat**: No .NET runtime, no Electron, no WebView2, and no background Windows services. One ~3.3 MB `HSuper.exe` handles the UI, tray, OSD, metrics, installer, and elevated helper modes.
 - **Near-zero idle footprint**: Event-driven WMI/power listeners, persistent COM/WMI worker session, adaptive sensor polling (3 s active -> 10 s idle), Windows 11 EcoQoS Efficiency Mode, and `EmptyWorkingSet` when hidden in the tray (~0.2 MB working set).
 - **Multi-model resilience**: Probe hardware capabilities instead of hardcoding one laptop, fall back gracefully on older HONOR/HUAWEI platforms, and never crash if optional vendor DLLs (`nvapi64.dll`, `nvml.dll`, `ControlLib.dll`) or OEM WMI drivers are absent.
 
@@ -96,4 +96,4 @@ cargo build --release
 .\target\release\HSuper.exe --self-test
 ```
 
-`Cargo.toml` configures `[profile.release]` with `lto = true`, `codegen-units = 1`, `opt-level = "s"`, `strip = true`, and `panic = "abort"`, producing a ~3.1 MB standalone executable.
+`Cargo.toml` configures `[profile.release]` with `lto = true`, `codegen-units = 1`, `opt-level = "s"`, `strip = true`, and `panic = "abort"`, producing a ~3.3 MB standalone executable.

@@ -1,9 +1,9 @@
 use super::to_wide;
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
-    CM_Get_DevNode_Status, CM_Locate_DevNodeW, CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
-    CM_LOCATE_DEVNODE_NORMAL, CR_BUFFER_SMALL, CR_SUCCESS,
+    CM_Get_DevNode_Status, CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
+    CM_Locate_DevNodeW, CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_LOCATE_DEVNODE_NORMAL,
+    CR_BUFFER_SMALL, CR_SUCCESS,
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
     HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData,
@@ -11,8 +11,7 @@ use windows::Win32::Devices::HumanInterfaceDevice::{
 };
 use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING,
+    CreateFileW, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 // ---- Device interfaces & HID ----
 
@@ -108,10 +107,14 @@ pub fn list_present_hid() -> Vec<HidDeviceInfo> {
                 if unsafe { HidP_GetCaps(preparsed, &mut caps) } == HIDP_STATUS_SUCCESS {
                     has_caps = true;
                 }
-                unsafe { let _ = HidD_FreePreparsedData(preparsed); }
+                unsafe {
+                    let _ = HidD_FreePreparsedData(preparsed);
+                }
             }
         }
-        unsafe { let _ = CloseHandle(handle); }
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
         if ok && has_caps {
             out.push(HidDeviceInfo {
                 path,
@@ -146,7 +149,9 @@ pub fn write_hid_output_report(path: &str, report: &[u8]) -> Result<(), String> 
     }
     let mut written = 0u32;
     let res = unsafe { WriteFile(handle, Some(report), Some(&mut written), None) };
-    unsafe { let _ = CloseHandle(handle); }
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
     res.map_err(|e| format!("HID write failed: {e}"))?;
     if written as usize != report.len() {
         return Err(format!("Short HID write: {written} / {}", report.len()));
@@ -158,7 +163,9 @@ pub fn devnode_problem_of(instance_id: &str) -> Option<u32> {
     use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_DEVNODE_STATUS_FLAGS, CM_PROB};
     let wid = to_wide(instance_id);
     let mut devinst = 0u32;
-    if unsafe { CM_Locate_DevNodeW(&mut devinst, PCWSTR(wid.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
+    if unsafe { CM_Locate_DevNodeW(&mut devinst, PCWSTR(wid.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) }
+        != CR_SUCCESS
+    {
         return None;
     }
     let mut status = CM_DEVNODE_STATUS_FLAGS(0);
@@ -169,7 +176,6 @@ pub fn devnode_problem_of(instance_id: &str) -> Option<u32> {
     Some(problem.0)
 }
 
-
 pub type HidDevice = HidDeviceInfo;
 
 pub fn list_hid_devices() -> Vec<HidDevice> {
@@ -179,7 +185,6 @@ pub fn list_hid_devices() -> Vec<HidDevice> {
 pub fn write_hid_report(path: &str, report: &[u8]) -> Result<(), String> {
     write_hid_output_report(path, report)
 }
-
 
 pub fn pick_folder(title: &str) -> Option<String> {
     use windows::Win32::System::Com::{
@@ -264,7 +269,6 @@ pub fn pick_program_file(title: &str) -> Option<String> {
     }
     result
 }
-
 
 /// Opens a native Windows Save dialog for exporting H-Super settings.
 pub fn pick_save_settings_file(title: &str, default_name: &str) -> Option<String> {

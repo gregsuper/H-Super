@@ -22,11 +22,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, KillTimer, LoadCursorW, RegisterClassW,
-    SetWindowDisplayAffinity, SetTimer, SetWindowPos, ShowWindow, UpdateLayeredWindow,
-    HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
-    ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, KillTimer, LoadCursorW, RegisterClassW, SetTimer,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, UpdateLayeredWindow, HWND_TOPMOST,
+    IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA,
+    WDA_EXCLUDEFROMCAPTURE, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const PILL_HEIGHT_DIP: f32 = 48.0;
@@ -193,7 +193,13 @@ pub fn post_popup_sized(
 pub fn flush_pending() {
     let req = PENDING.lock().unwrap().take();
     if let Some(r) = req {
-        show_popup_on_ui(r.icon, &r.title, r.subtitle.as_deref(), r.level, r.min_width);
+        show_popup_on_ui(
+            r.icon,
+            &r.title,
+            r.subtitle.as_deref(),
+            r.level,
+            r.min_width,
+        );
     }
 }
 
@@ -215,11 +221,8 @@ fn is_capture_mode() -> bool {
 }
 
 pub fn is_osd_enabled() -> bool {
-    crate::native::registry::read_hkcu_flag(
-        crate::native::registry::H_SUPER_KEY,
-        "App.OsdEnabled",
-    )
-    .unwrap_or(true)
+    crate::native::registry::read_hkcu_flag(crate::native::registry::H_SUPER_KEY, "App.OsdEnabled")
+        .unwrap_or(true)
 }
 
 pub fn show_popup_on_ui(
@@ -264,13 +267,16 @@ pub fn show_popup_on_ui(
     } else {
         (
             (title.chars().count() as f32) * 8.0,
-            subtitle.map(|s| (s.chars().count() as f32) * 7.0).unwrap_or(0.0),
+            subtitle
+                .map(|s| (s.chars().count() as f32) * 7.0)
+                .unwrap_or(0.0),
         )
     };
 
     let floor = min_width.unwrap_or(220.0);
-    let pill_w_dip = (18.0 + 20.0 + 12.0 + title_w + if right_w > 0.0 { 28.0 + right_w } else { 0.0 } + 18.0)
-        .clamp(floor, 560.0);
+    let pill_w_dip =
+        (18.0 + 20.0 + 12.0 + title_w + if right_w > 0.0 { 28.0 + right_w } else { 0.0 } + 18.0)
+            .clamp(floor, 560.0);
 
     let (sx, sy, sw, sh) = work_area_rect();
     let scale = monitor_dpi_scale(sx + sw / 2, sy + sh / 2);
@@ -702,17 +708,27 @@ fn render_layered(
                 // Crisp anti-aliased 1px Fluent border
                 c.stroke_round_rect(pad + 0.5, pad + 0.5, w - 1.0, h - 1.0, r - 0.5, 1.0, edge);
 
-                let has_right = st.level.is_some()
-                    || st.subtitle.as_deref().is_some_and(|s| !s.is_empty());
-                let icon_w = if st.icon == PopupIcon::RefreshRate { 24.0 } else { 20.0 };
+                let has_right =
+                    st.level.is_some() || st.subtitle.as_deref().is_some_and(|s| !s.is_empty());
+                let icon_w = if st.icon == PopupIcon::RefreshRate {
+                    24.0
+                } else {
+                    20.0
+                };
                 let (icon_left, text_left) = if !has_right {
-                    let tw = d2d.measure_width(&st.title, 14.0, true).min((w - 68.0).max(40.0));
+                    let tw = d2d
+                        .measure_width(&st.title, 14.0, true)
+                        .min((w - 68.0).max(40.0));
                     let group_w = icon_w + 12.0 + tw;
                     let start = pad + ((w - group_w) / 2.0).max(18.0);
                     (start, start + icon_w + 12.0)
                 } else {
                     (
-                        pad + if st.icon == PopupIcon::RefreshRate { 16.0 } else { 18.0 },
+                        pad + if st.icon == PopupIcon::RefreshRate {
+                            16.0
+                        } else {
+                            18.0
+                        },
                         pad + 50.0,
                     )
                 };
@@ -1077,7 +1093,10 @@ mod tests {
             let mask = icon.alpha_mask().expect("power icon must have alpha mask");
             assert_eq!(mask.len(), expected_len);
             assert!(mask.contains(&0), "mask should have transparent pixels");
-            assert!(mask.iter().any(|&a| a > 200), "mask should have opaque pixels");
+            assert!(
+                mask.iter().any(|&a| a > 200),
+                "mask should have opaque pixels"
+            );
         }
         assert!(PopupIcon::Camera.alpha_mask().is_none());
         assert!(PopupIcon::RefreshRate.alpha_mask().is_none());
@@ -1104,7 +1123,11 @@ mod tests {
             px.copy_from_slice(&[0x80, 0x80, 0x80, 0xFF]);
         }
         blur_bgra_3pass(&mut buf, 16, 16, 4);
-        assert!(buf.as_chunks::<4>().0.iter().all(|px| *px == [0x80, 0x80, 0x80, 0xFF]));
+        assert!(buf
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [0x80, 0x80, 0x80, 0xFF]));
 
         let mut tiny = vec![0x40, 0x40, 0x40, 0xFF];
         blur_bgra_3pass(&mut tiny, 1, 1, 2);

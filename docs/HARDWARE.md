@@ -1,6 +1,6 @@
 # Hardware Reference
 
-Everything **H-Super** communicates with on **HONOR MagicBook** and **HUAWEI MateBook** laptops (2019–2026), verified live on both modern HONOR platforms (`DarwinB` / `DRB-P`, BIOS `3.04`, Core Ultra 9 285H + RTX 5070 Laptop GPU) and legacy Huawei PC Manager platforms (`HBB-WX9`, BIOS `1.32`, Core i5-10210U + MX350).
+Everything **H-Super** communicates with on **HONOR MagicBook** and **HUAWEI MateBook** laptops (2019–2026), verified live on two **HONOR** laptops: modern HONOR (`DarwinB` / `DRB-P`, BIOS `3.04`, Core Ultra 9 285H + RTX 5070 Laptop GPU) and a legacy Huawei PC Manager platform HONOR (`HBB-WX9`, BIOS `1.32`, Core i5-10210U + MX350). Compatibility with HUAWEI MateBook models shares the `HwOsd` / Win32 / HID layer and awaits hardware confirmation.
 
 ## BIOS (ACPI-WMI)
 
@@ -13,10 +13,13 @@ The manufacturer's BIOS interface is the WMI method `OemWMIMethod.OemWMIfun` in 
 | --- | --- | --- | --- | --- |
 | Charge window, write | `0x03` | `0x10` | `start %`, `end %` | — |
 | Charge window, read | `0x03` | `0x11` | — | `byte 1` start %, `byte 2` end % |
-| Performance mode, write | `0x02` | `0x02` | `0x05`, mode (`0` Balanced, `1` Performance, `2` Hunter) | — |
-| Performance mode, read | `0x02` | `0x08` | `0x05` | mode & capability flags (`byte 5` = dust-clean support) |
+| Performance mode, write | `0x04` | `0x0F` | mode (`0` Smart/Balanced, `1` Performance, `3` Hunter) | — |
+| Performance mode, read | `0x04` | `0x0E` | — | `byte 1`: mode (`0` / `1` / `3`) |
+| GPU/CPU power & thermal limits | `0x03` | `0x17` | `0xFF`, `tgp - 60`, `temp_c`, `cpu_w` | `code 0` on supported Custom Mode (`02 19`) BIOSes; omitted (`code 1`) on `DRB-P` BIOS `3.04` |
+| GPU MUX mode (BIOS / runtime) | `0x06` | `0x3A` / `0x29` / `0x2A` | BIOS (`1` Discrete, `3` Hybrid) / hot-plug (`0` unplug, `1` plug) | current MUX / runtime dGPU state |
 | Temperature | `0x02` | `0x02` | zone (`0x00` CPU, `0x0E` battery) | `byte 2`: °C |
 | Fan speed | `0x02` | `0x08` | fan (`0` or `1`) | `bytes 1–2`: RPM (16-bit LE), `bytes 3–4`: target RPM |
+| Fan dust-clean support | `0x02` | `0x08` | — | `byte 5`: non-zero if dust clean is supported |
 | Custom fan curve support | `0x02` | `0x19` | — | `byte 1`: non-zero if custom curve is supported |
 | Full-speed fan / Dust clean | `0x02` | `0x02` | subcommand (`0x2D <0\|1>` for dust clean) | — |
 | Touchpad toggle | `0x02` | `0x10` | `0` off, `1` on | — (falls back to HID PnP if BIOS refuses) |

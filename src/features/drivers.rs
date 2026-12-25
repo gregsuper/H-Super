@@ -24,8 +24,18 @@ pub struct DriverPackage {
     pub title: String,
     pub category: String,
     pub version: String,
+    pub installed_version: Option<String>,
     pub release_date: Option<String>,
     pub download_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPackage {
+    pub title: String,
+    pub installed_version: String,
+    pub catalog_version: String,
+    pub newer: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -33,6 +43,9 @@ pub struct DriverPackage {
 pub struct DriverCatalogResult {
     pub offering_code: Option<String>,
     pub packages: Vec<DriverPackage>,
+    pub installed: Vec<InstalledPackage>,
+    pub checked_categories: usize,
+    pub failed_categories: Vec<String>,
 }
 
 pub fn read_profile() -> DriverProfile {
@@ -60,7 +73,11 @@ pub fn read_profile() -> DriverProfile {
     let mut identifiers = Vec::new();
     for raw in [&device_ex, &c_version, &product, &family, &sku] {
         let s = raw.trim();
-        if !s.is_empty() && !identifiers.iter().any(|x: &String| x.eq_ignore_ascii_case(s)) {
+        if !s.is_empty()
+            && !identifiers
+                .iter()
+                .any(|x: &String| x.eq_ignore_ascii_case(s))
+        {
             identifiers.push(s.to_string());
         }
     }
@@ -263,8 +280,12 @@ where
 }
 
 fn unwrap_jsonp(text: &str) -> Result<serde_json::Value, String> {
-    let open = text.find('(').ok_or_else(|| "Invalid JSONP response".to_string())?;
-    let close = text.rfind(')').ok_or_else(|| "Invalid JSONP response".to_string())?;
+    let open = text
+        .find('(')
+        .ok_or_else(|| "Invalid JSONP response".to_string())?;
+    let close = text
+        .rfind(')')
+        .ok_or_else(|| "Invalid JSONP response".to_string())?;
     if close <= open {
         return Err("Invalid JSONP bounds".into());
     }
@@ -275,7 +296,9 @@ fn url_enc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
             _ => out.push_str(&format!("%{:02X}", b)),
         }
     }
@@ -535,7 +558,92 @@ fn parse_windows_driver_date(raw: &str) -> Option<u32> {
     }
 }
 
+// PnPUtil without /drivers lists the INF files actually bound to present
+// devices, including extensions. A newer package in DriverStore alone is not
+// evidence that Windows has selected it.
+fn connected_oem_infs() -> Option<std::collections::BTreeSet<String>> {
+    let output = std::process::Command::new("pnputil.exe")
+        .args(["/enum-devices", "/connected"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let names: std::collections::BTreeSet<_> = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .filter_map(|word| extract_oem_inf(word).map(|(name, _)| name))
+        .collect();
+    (!names.is_empty()).then_some(names)
+}
+
+const EXTENSION_CLASS: &str = "{e2f84ce7-8efa-411c-aa69-97454ca4cb57}";
+
+fn camera_extension(bytes: &[u8]) -> Option<InstalledDriverEntry> {
+    let text = if let Some(raw) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        let words: Vec<_> = raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
+            .collect();
+        String::from_utf16_lossy(&words)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    let mut in_version = false;
+    let mut extension = false;
+    let mut honor_camera = false;
+    let mut version = None;
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let line = line.split(';').next()?.trim();
+        if line.starts_with('[') {
+            in_version = line.eq_ignore_ascii_case("[Version]");
+            continue;
+        }
+        if !in_version {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"');
+        match key.trim().to_ascii_lowercase().as_str() {
+            "class" => extension = value.eq_ignore_ascii_case("Extension"),
+            "catalogfile" | "catalogfile.ntamd64" => {
+                honor_camera |= value.eq_ignore_ascii_case("honorcamera.cat")
+            }
+            "driverver" => {
+                let (_, number) = value.split_once(',')?;
+                version = Some(
+                    number
+                        .trim()
+                        .split('.')
+                        .map(str::parse::<u32>)
+                        .collect::<Result<Vec<_>, _>>()
+                        .ok()?,
+                );
+            }
+            _ => {}
+        }
+    }
+    let version = version?;
+    (extension && honor_camera && version.len() == 4).then(|| InstalledDriverEntry {
+        version,
+        date_yyyymmdd: None,
+        class_guid: EXTENSION_CLASS.into(),
+        desc_lower: "honorcamera".into(),
+    })
+}
+
 fn read_installed_drivers() -> Vec<InstalledDriverEntry> {
+    // If enumeration fails, an old registry entry alone cannot establish
+    // which version is active. The UI will offer manual verification.
+    let Some(connected) = connected_oem_infs() else {
+        return Vec::new();
+    };
+    let mut extensions = connected.clone();
     let mut entries = Vec::new();
     let base = r"SYSTEM\CurrentControlSet\Control\Class";
     for class_guid in registry::list_hklm_subkeys(base) {
@@ -544,6 +652,13 @@ fn read_installed_drivers() -> Vec<InstalledDriverEntry> {
         for sub in registry::list_hklm_subkeys(&class_path) {
             if sub.len() == 4 && sub.chars().all(|c| c.is_ascii_digit()) {
                 let dev_path = format!(r"{class_path}\{sub}");
+                if let Some(inf) = registry::read_hklm_string(&dev_path, "InfPath") {
+                    let inf = inf.to_ascii_lowercase();
+                    if inf.starts_with("oem") && !connected.contains(&inf) {
+                        continue;
+                    }
+                    extensions.remove(&inf);
+                }
                 if let Some(ver) = registry::read_hklm_string(&dev_path, "DriverVersion") {
                     let parsed = parse_version_tuple(&ver);
                     if parsed.len() >= 2 {
@@ -563,24 +678,516 @@ fn read_installed_drivers() -> Vec<InstalledDriverEntry> {
             }
         }
     }
+    // Extensions such as HonorCamera have no standalone class driver. Read
+    // only bound OEM INFs not already handled above, never scan DriverStore.
+    if let Some(windows) = std::env::var_os("SystemRoot") {
+        use std::io::Read;
+        let inf_dir = PathBuf::from(windows).join("INF");
+        for name in extensions {
+            let Ok(file) = std::fs::File::open(inf_dir.join(name)) else {
+                continue;
+            };
+            let mut header = Vec::new();
+            if file.take(32 * 1024).read_to_end(&mut header).is_ok() {
+                if let Some(entry) = camera_extension(&header) {
+                    entries.push(entry);
+                }
+            }
+        }
+    }
     entries
 }
 
-fn is_already_installed_driver(remote: &str, installed_versions: &[Vec<u32>]) -> bool {
-    let r = parse_version_tuple(remote);
-    if r.len() < 2 {
-        return false;
-    }
-    installed_versions.iter().any(|inst| {
-        if *inst == r {
+// Compare explicit device models before falling back to class/vendor matching.
+// A generic vendor package has no such constraint.
+fn matches_device_model(package: &str, description: &str) -> bool {
+    let mut parts = package
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|p| !p.is_empty())
+        .peekable();
+    let mut specific = false;
+    while let Some(token) = parts.next() {
+        let model = if matches!(token, "rtx" | "gtx" | "ax" | "rtl" | "be") {
+            let Some(number) = parts
+                .peek()
+                .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+            else {
+                continue;
+            };
+            format!("{token}{number}")
+        } else if ["ax", "be", "rtl", "rtx", "gtx", "mt", "qcnfa"]
+            .iter()
+            .any(|prefix| {
+                token
+                    .strip_prefix(prefix)
+                    .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+            })
+        {
+            token.to_owned()
+        } else {
+            continue;
+        };
+        specific = true;
+        let compact: String = description
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        if compact.contains(&model)
+            || model
+                .strip_prefix("rtl")
+                .is_some_and(|m| compact.contains(m))
+        {
             return true;
         }
-        // Same major.minor.build family with installed >= remote (typical for 4-part Windows driver versions)
-        if r.len() >= 4 && inst.len() >= 4 && inst[0] == r[0] && inst[1] == r[1] && inst[2] == r[2] {
-            return inst[3] >= r[3];
+    }
+    !specific
+}
+
+// The HONOR feed often supplies an internal component name in a generic
+// "Other" category. Require both the component and the Windows device class
+// before comparing different version branches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Component {
+    NvidiaGraphics,
+    IntelWlan,
+    IntelPmt,
+    IntelVpu,
+    IntelSerialIo,
+    IntelMe,
+    HonorCamera,
+    VirtualHid,
+    MicrosoftEffects,
+}
+
+impl Component {
+    fn from_title(title: &str) -> Option<Self> {
+        let stem: String = title
+            .split(|c: char| c.is_ascii_digit() || c == '_')
+            .next()?
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let stem = stem.strip_suffix("driver").unwrap_or(&stem);
+        Some(match stem {
+            "nvgraphics" | "nvidiagraphics" | "nvidiageforce" | "nvidiageforcertx"
+            | "nvidiageforcevga" => Self::NvidiaGraphics,
+            "intelwlan" | "intelwifi" | "intelwirelesslan" => Self::IntelWlan,
+            "ipmt" | "intelpmt" | "intelplatformmonitoringtechnology" => Self::IntelPmt,
+            "ivpu" | "intelvpu" | "intelnpu" | "intelaiboost" => Self::IntelVpu,
+            "intelserialio" => Self::IntelSerialIo,
+            "intelme" | "intelmei" | "intelmanagementengineinterface" => Self::IntelMe,
+            "honorcamera" => Self::HonorCamera,
+            "vhid" | "honorvhid" => Self::VirtualHid,
+            "msftmep" | "microsofteffectpack" => Self::MicrosoftEffects,
+            _ => return None,
+        })
+    }
+
+    fn matches(self, entry: &InstalledDriverEntry) -> bool {
+        let class = entry.class_guid.as_str();
+        let desc = &entry.desc_lower;
+        let intel = desc.contains("intel");
+        let system = class == "{4d36e97d-e325-11ce-bfc1-08002be10318}";
+        match self {
+            Self::NvidiaGraphics => {
+                class == "{4d36e968-e325-11ce-bfc1-08002be10318}"
+                    && (desc.contains("nvidia") || desc.contains("geforce"))
+            }
+            Self::IntelWlan => {
+                class == "{4d36e972-e325-11ce-bfc1-08002be10318}"
+                    && intel
+                    && ["wi-fi", "wifi", "wireless", "wlan"]
+                        .iter()
+                        .any(|s| desc.contains(s))
+                    && !desc.contains("bluetooth")
+                    && !desc.contains("ethernet")
+            }
+            Self::IntelPmt => {
+                system
+                    && intel
+                    && (desc.contains("platform monitoring technology")
+                        || has_whole_word(desc, "pmt"))
+            }
+            Self::IntelVpu => {
+                class == "{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}"
+                    && intel
+                    && (desc.contains("ai boost")
+                        || has_whole_word(desc, "npu")
+                        || has_whole_word(desc, "vpu"))
+            }
+            Self::IntelSerialIo => {
+                system && intel && (desc.contains("serial io") || desc.contains("serialio"))
+            }
+            Self::IntelMe => system && intel && desc.contains("management engine interface"),
+            Self::HonorCamera => class == EXTENSION_CLASS && desc == "honorcamera",
+            Self::VirtualHid => {
+                class == "{ce10200c-3d93-4995-8b32-ba53ec716f73}" && desc.contains("virtual hid")
+            }
+            Self::MicrosoftEffects => {
+                class == "{5c4c3332-344d-483c-8739-259e934c9cc8}"
+                    && (desc.contains("windows studio effects")
+                        || desc.contains("microsoft effect pack"))
+            }
         }
-        false
-    })
+    }
+}
+
+fn driver_matches_package(category: &str, title: &str, entry: &InstalledDriverEntry) -> bool {
+    let joined = format!("{category} {title}").to_lowercase();
+    let desc = &entry.desc_lower;
+    let guid = entry.class_guid.as_str();
+    if !matches_device_model(&joined, desc) {
+        return false;
+    }
+
+    let is_graphics_pkg = joined.contains("nvidia")
+        || joined.contains("geforce")
+        || joined.contains("rtx")
+        || joined.contains("gtx")
+        || joined.contains("intel arc")
+        || joined.contains("iris")
+        || joined.contains("radeon")
+        || joined.contains("graphics")
+        || joined.contains("vga")
+        || joined.contains("display")
+        || joined.contains("видеокарт")
+        || joined.contains("график")
+        || joined.contains("экран")
+        || joined.contains("显卡")
+        || joined.contains("显示");
+    if is_graphics_pkg {
+        if !guid.is_empty() && guid != "{4d36e968-e325-11ce-bfc1-08002be10318}" {
+            return false;
+        }
+        let is_display_dev = guid == "{4d36e968-e325-11ce-bfc1-08002be10318}"
+            || desc.contains("nvidia")
+            || desc.contains("geforce")
+            || desc.contains("radeon")
+            || desc.contains("iris")
+            || desc.contains("uhd")
+            || desc.contains("arc")
+            || desc.contains("graphics")
+            || desc.contains("display");
+        if !is_display_dev {
+            return false;
+        }
+        if joined.contains("nvidia")
+            || joined.contains("geforce")
+            || joined.contains("rtx")
+            || joined.contains("gtx")
+        {
+            return desc.contains("nvidia")
+                || desc.contains("geforce")
+                || desc.contains("rtx")
+                || desc.contains("gtx");
+        }
+        if joined.contains("intel")
+            || joined.contains("arc")
+            || joined.contains("iris")
+            || joined.contains("uhd")
+        {
+            return desc.contains("intel")
+                || desc.contains("arc")
+                || desc.contains("iris")
+                || desc.contains("uhd");
+        }
+        if joined.contains("amd") || joined.contains("radeon") {
+            return desc.contains("amd") || desc.contains("radeon");
+        }
+        return true;
+    }
+
+    if is_biometric_package(category, title) {
+        return guid == "{53d29ef7-377c-4d14-864b-eb3a85769359}"
+            || desc.contains("finger")
+            || desc.contains("biometric")
+            || desc.contains("egis")
+            || desc.contains("goodix");
+    }
+
+    if joined.contains("bluetooth")
+        || joined.contains("блютуз")
+        || joined.contains("蓝牙")
+        || joined
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "bt")
+    {
+        let is_bt_dev =
+            guid == "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}" || desc.contains("bluetooth");
+        if !is_bt_dev {
+            return false;
+        }
+        if joined.contains("intel") {
+            return desc.contains("intel");
+        }
+        if joined.contains("realtek") {
+            return desc.contains("realtek");
+        }
+        if joined.contains("mediatek") {
+            return desc.contains("mediatek") || desc.contains("mt79");
+        }
+        if joined.contains("qualcomm") {
+            return desc.contains("qualcomm") || desc.contains("qcnfa");
+        }
+        if joined.contains("broadcom") {
+            return desc.contains("broadcom");
+        }
+        return true;
+    }
+
+    if joined.contains("wlan")
+        || joined.contains("wi-fi")
+        || joined.contains("wifi")
+        || joined.contains("wireless")
+        || joined.contains("беспровод")
+        || joined.contains("无线")
+    {
+        if guid == "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}" || desc.contains("bluetooth") {
+            return false;
+        }
+        let is_wifi_dev = desc.contains("wi-fi")
+            || desc.contains("wifi")
+            || desc.contains("wireless")
+            || desc.contains("wlan")
+            || desc.contains("ax2")
+            || desc.contains("ax1")
+            || desc.contains("be2")
+            || desc.contains("8852")
+            || desc.contains("7921")
+            || desc.contains("7922");
+        if !is_wifi_dev || desc.contains("gbe") || desc.contains("ethernet") {
+            return false;
+        }
+        if joined.contains("intel") {
+            return desc.contains("intel");
+        }
+        if joined.contains("realtek") {
+            return desc.contains("realtek");
+        }
+        if joined.contains("mediatek") {
+            return desc.contains("mediatek") || desc.contains("mt79");
+        }
+        if joined.contains("qualcomm") || joined.contains("atheros") {
+            return desc.contains("qualcomm") || desc.contains("qcnfa") || desc.contains("atheros");
+        }
+        if joined.contains("broadcom") {
+            return desc.contains("broadcom") || desc.contains("bcm");
+        }
+        if joined.contains("killer") {
+            return desc.contains("killer");
+        }
+        return true;
+    }
+
+    if joined.contains("ethernet")
+        || joined.contains("gbe")
+        || joined.contains("gigabit")
+        || joined.contains("сетев")
+        || joined.contains("有线")
+        || joined.contains("以太网")
+        || joined
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "lan")
+    {
+        let is_eth_dev = (desc.contains("ethernet")
+            || desc.contains("gbe")
+            || desc.contains("gigabit")
+            || desc.contains("family controller"))
+            && !desc.contains("wi-fi")
+            && !desc.contains("wifi")
+            && !desc.contains("wireless")
+            && !desc.contains("wlan");
+        if !is_eth_dev {
+            return false;
+        }
+        if joined.contains("realtek") {
+            return desc.contains("realtek");
+        }
+        if joined.contains("intel") {
+            return desc.contains("intel");
+        }
+        return true;
+    }
+
+    if joined.contains("audio")
+        || joined.contains("sound")
+        || joined.contains("nahimic")
+        || joined.contains("dolby")
+        || joined.contains("звук")
+        || joined.contains("аудио")
+        || joined.contains("声卡")
+        || joined.contains("音频")
+    {
+        let is_audio_dev = guid == "{4d36e96c-e325-11ce-bfc1-08002be10318}"
+            || guid == "{c166523c-fe0c-4a94-a586-f1a80cfbbf3e}"
+            || desc.contains("audio")
+            || desc.contains("sound")
+            || desc.contains("smart amp")
+            || desc.contains("hd audio");
+        if !is_audio_dev {
+            return false;
+        }
+        if joined.contains("realtek") {
+            return desc.contains("realtek");
+        }
+        return true;
+    }
+
+    if joined.contains("camera")
+        || joined.contains("webcam")
+        || joined.contains("камер")
+        || joined.contains("摄像头")
+    {
+        return guid == "{ca3e7ab9-b4c3-4ae6-8251-579ef933890f}"
+            || guid == "{6bdd1fc6-810f-11d0-bec7-08002be2092f}"
+            || desc.contains("camera");
+    }
+
+    if joined.contains("touchpad")
+        || joined.contains("trackpad")
+        || joined.contains("precision")
+        || joined.contains("сенсорн")
+        || joined.contains("тачпад")
+        || joined.contains("触控板")
+    {
+        return guid == "{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
+            || guid == "{4d36e96f-e325-11ce-bfc1-08002be10318}"
+            || desc.contains("touchpad")
+            || desc.contains("synaptics")
+            || desc.contains("elan")
+            || desc.contains("i2c hid");
+    }
+
+    if joined.contains("rst")
+        || joined.contains("rapid storage")
+        || joined.contains("vmd")
+        || joined.contains("nvme")
+        || joined.contains("ahci")
+        || joined.contains("storage")
+        || joined.contains("накопител")
+        || joined.contains("存储")
+    {
+        return guid == "{4d36e96a-e325-11ce-bfc1-08002be10318}"
+            || guid == "{4d36e97b-e325-11ce-bfc1-08002be10318}"
+            || desc.contains("rst")
+            || desc.contains("vmd")
+            || desc.contains("nvme")
+            || desc.contains("ahci")
+            || desc.contains("storage");
+    }
+
+    if joined.contains("chipset")
+        || joined.contains("serial io")
+        || joined.contains("mei")
+        || joined.contains("management engine")
+        || joined.contains("dptf")
+        || joined.contains("dynamic tuning")
+        || joined.contains("npu")
+        || joined.contains("thunderbolt")
+        || joined.contains("чипсет")
+        || joined.contains("набор микросхем")
+        || joined.contains("芯片组")
+        || joined.contains("主板")
+    {
+        return guid == "{4d36e97d-e325-11ce-bfc1-08002be10318}"
+            || desc.contains("chipset")
+            || desc.contains("serial io")
+            || desc.contains("management engine")
+            || desc.contains("dynamic tuning")
+            || desc.contains("npu")
+            || desc.contains("thunderbolt");
+    }
+
+    const STOPWORDS: &[&str] = &[
+        "driver",
+        "drivers",
+        "update",
+        "firmware",
+        "software",
+        "win10",
+        "win11",
+        "windows",
+        "x64",
+        "for",
+        "the",
+        "and",
+        "honor",
+        "intel",
+        "amd",
+        "realtek",
+        "nvidia",
+        "qualcomm",
+        "mediatek",
+        "broadcom",
+        "драйвер",
+        "драйверы",
+        "обновление",
+        "прошивка",
+        "驱动",
+    ];
+    for tok in joined
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.chars().count() >= 3 && !STOPWORDS.contains(t))
+    {
+        if desc.contains(tok) {
+            return true;
+        }
+    }
+    false
+}
+
+// Only compare across version branches when the OEM component is identified.
+// Broad class/keyword matches (e.g. "Chipset") are too weak to suppress a
+// different driver merely because its major version happens to be larger.
+fn installed_driver_version(
+    category: &str,
+    title: &str,
+    remote: &str,
+    entries: &[InstalledDriverEntry],
+) -> Option<String> {
+    let offered = parse_version_tuple(remote);
+    if offered.len() < 2 {
+        return None;
+    }
+    let component = Component::from_title(title);
+    let joined = format!("{category} {title}").to_lowercase();
+    let mut matched: Option<&[u32]> = None;
+    for entry in entries {
+        let local = entry.version.as_slice();
+        if let Some(component) = component {
+            if !component.matches(entry) || !matches_device_model(&joined, &entry.desc_lower) {
+                continue;
+            }
+        } else {
+            if local != offered
+                && !(local.len() == 4 && offered.len() == 4 && local[..3] == offered[..3])
+            {
+                continue;
+            }
+            if !driver_matches_package(category, title, entry) {
+                continue;
+            }
+        }
+        // A bundle can have several devices (e.g. GPIO and I2C). Conflicting
+        // versions cannot establish a single installed package version.
+        if matched.is_some_and(|v| v != local) {
+            return None;
+        }
+        matched = Some(local);
+    }
+    matched.map(|v| v.iter().map(u32::to_string).collect::<Vec<_>>().join("."))
+}
+
+#[cfg(test)]
+fn is_already_installed_driver(
+    category: &str,
+    title: &str,
+    remote: &str,
+    entries: &[InstalledDriverEntry],
+) -> bool {
+    installed_driver_version(category, title, remote, entries)
+        .is_some_and(|local| !is_newer_version(remote, &local))
 }
 
 fn is_biometric_package(category: &str, title: &str) -> bool {
@@ -619,13 +1226,7 @@ fn normalize_package_family(category: &str, title: &str) -> String {
         let mapped: String = s
             .to_lowercase()
             .chars()
-            .map(|c| {
-                if c.is_alphabetic() {
-                    c
-                } else {
-                    ' '
-                }
-            })
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
             .collect();
         mapped.split_whitespace().collect::<Vec<_>>().join(" ")
     };
@@ -694,10 +1295,7 @@ fn record_installed_package(category: &str, title: &str, version: &str) {
     if version.trim().is_empty() {
         return;
     }
-    let existing = registry::read_hkcu_string(
-        registry::H_SUPER_KEY,
-        "Drivers.InstalledPackages",
-    );
+    let existing = registry::read_hkcu_string(registry::H_SUPER_KEY, "Drivers.InstalledPackages");
     let updated = upsert_installed_package_store(existing.as_deref(), category, title, version);
     let _ = registry::write_hkcu_string(
         registry::H_SUPER_KEY,
@@ -706,22 +1304,18 @@ fn record_installed_package(category: &str, title: &str, version: &str) {
     );
 }
 
-pub fn prune_recorded_packages(catalog: &mut DriverCatalogResult) {
-    let recorded = registry::read_hkcu_string(
-        registry::H_SUPER_KEY,
-        "Drivers.InstalledPackages",
-    );
+fn prune_recorded_packages_with(catalog: &mut DriverCatalogResult, recorded: Option<&str>) {
     if recorded.is_none() {
         return;
     }
     catalog.packages.retain(|pkg| {
-        !is_locally_recorded_package_installed(
-            &pkg.category,
-            &pkg.title,
-            &pkg.version,
-            recorded.as_deref(),
-        )
+        !is_locally_recorded_package_installed(&pkg.category, &pkg.title, &pkg.version, recorded)
     });
+}
+
+pub fn prune_recorded_packages(catalog: &mut DriverCatalogResult) {
+    let recorded = registry::read_hkcu_string(registry::H_SUPER_KEY, "Drivers.InstalledPackages");
+    prune_recorded_packages_with(catalog, recorded.as_deref());
 }
 
 fn is_excluded_driver_entry(category: &str, title: &str) -> bool {
@@ -751,6 +1345,9 @@ pub fn fetch_catalog() -> Result<DriverCatalogResult, String> {
         return Ok(DriverCatalogResult {
             offering_code: None,
             packages: Vec::new(),
+            installed: Vec::new(),
+            checked_categories: 0,
+            failed_categories: Vec::new(),
         });
     }
     let profile = read_profile();
@@ -759,6 +1356,9 @@ pub fn fetch_catalog() -> Result<DriverCatalogResult, String> {
         return Ok(DriverCatalogResult {
             offering_code: None,
             packages: Vec::new(),
+            installed: Vec::new(),
+            checked_categories: 0,
+            failed_categories: Vec::new(),
         });
     };
 
@@ -779,115 +1379,170 @@ pub fn fetch_catalog() -> Result<DriverCatalogResult, String> {
         ],
     )?;
 
-    let cats = catalog
+    let Some(cats) = catalog
         .get("responseData")
         .and_then(|d| d.get("catalogList"))
         .and_then(|l| l.as_array())
         .cloned()
-        .unwrap_or_default();
+    else {
+        return Err("HONOR driver catalog returned an unexpected response.".into());
+    };
 
     let installed_entries = read_installed_drivers();
-    let installed_versions: Vec<Vec<u32>> = installed_entries
-        .iter()
-        .map(|e| e.version.clone())
-        .collect();
-    let recorded_packages = registry::read_hkcu_string(
-        registry::H_SUPER_KEY,
-        "Drivers.InstalledPackages",
-    );
+    let recorded_packages =
+        registry::read_hkcu_string(registry::H_SUPER_KEY, "Drivers.InstalledPackages");
+    Ok(collect_catalog_from_policies(
+        code.clone(),
+        &profile.bios_version,
+        &cats,
+        &installed_entries,
+        recorded_packages.as_deref(),
+        |cat_id| {
+            support_get(
+                "selfservice-cn.honor.com",
+                "CN",
+                "zh-cn",
+                "",
+                true,
+                "/knowledgeBase/getServicePolicy/1000",
+                &[
+                    ("knowTypeId", cat_id),
+                    ("orderType", "1"),
+                    ("page", "1"),
+                    ("pageSize", "999"),
+                    ("offeringCode", &code),
+                    ("driverDown", "true"),
+                    ("cflag", "1"),
+                ],
+            )
+        },
+    ))
+}
+
+fn collect_catalog_from_policies<F>(
+    code: String,
+    bios_version: &str,
+    cats: &[serde_json::Value],
+    installed_entries: &[InstalledDriverEntry],
+    recorded_packages: Option<&str>,
+    mut fetch_policy: F,
+) -> DriverCatalogResult
+where
+    F: FnMut(&str) -> Result<serde_json::Value, String>,
+{
     let mut packages = Vec::new();
+    let mut installed = Vec::new();
+    let mut checked_categories: usize = 0;
+    let mut failed_categories: Vec<String> = Vec::new();
     for cat in cats {
         let cat_id = cat.get("knowTypeId").and_then(|v| v.as_str()).unwrap_or("");
         let cat_name = cat
             .get("knowTypeName")
             .and_then(|v| v.as_str())
             .unwrap_or("Driver");
-        if cat_id.is_empty() || is_excluded_driver_entry(cat_name, "") {
+        if is_excluded_driver_entry(cat_name, "") {
             continue;
         }
-        let Ok(policy) = support_get(
-            "selfservice-cn.honor.com",
-            "CN",
-            "zh-cn",
-            "",
-            true,
-            "/knowledgeBase/getServicePolicy/1000",
-            &[
-                ("knowTypeId", cat_id),
-                ("orderType", "1"),
-                ("page", "1"),
-                ("pageSize", "999"),
-                ("offeringCode", &code),
-                ("driverDown", "true"),
-                ("cflag", "1"),
-            ],
-        ) else {
+        if cat_id.trim().is_empty() {
+            failed_categories.push(cat_name.to_string());
+            continue;
+        }
+        let Ok(policy) = fetch_policy(cat_id) else {
+            failed_categories.push(cat_name.to_string());
             continue;
         };
-
-        if let Some(details) = policy
+        let Some(details) = policy
             .get("responseData")
             .and_then(|d| d.get("detailList"))
             .and_then(|l| l.as_array())
-        {
-            for item in details {
-                let title = item
-                    .get("resourceTitle")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(cat_name)
-                    .trim()
-                    .to_string();
-                let version = item
-                    .get("versionNumber")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let url = item
-                    .get("downloadUrl")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let release_date = item
-                    .get("updateTime")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.split(' ').next().unwrap_or(s).to_string());
-                let is_bios = cat_name.eq_ignore_ascii_case("BIOS")
-                    || title.to_ascii_uppercase().starts_with("BIOS");
-                let already_up_to_date = if is_bios {
-                    !is_newer_version(&version, &profile.bios_version)
-                } else {
-                    is_already_installed_driver(&version, &installed_versions)
-                        || is_date_firmware_covered(cat_name, &title, &version, &installed_entries)
-                        || is_locally_recorded_package_installed(
-                            cat_name,
-                            &title,
-                            &version,
-                            recorded_packages.as_deref(),
-                        )
-                };
-                if !version.is_empty()
-                    && !url.is_empty()
-                    && !is_excluded_driver_entry(cat_name, &title)
-                    && !already_up_to_date
-                {
-                    packages.push(DriverPackage {
-                        title,
-                        category: cat_name.to_string(),
-                        version,
-                        release_date,
-                        download_url: url,
-                    });
-                }
+        else {
+            failed_categories.push(cat_name.to_string());
+            continue;
+        };
+        let mut complete = true;
+        for item in details {
+            let title = item
+                .get("resourceTitle")
+                .and_then(|v| v.as_str())
+                .unwrap_or(cat_name)
+                .trim()
+                .to_string();
+            let version = item
+                .get("versionNumber")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let url = item
+                .get("downloadUrl")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if is_excluded_driver_entry(cat_name, &title) {
+                continue;
             }
+            if title.is_empty() || version.is_empty() || url.is_empty() {
+                complete = false;
+                continue;
+            }
+            let release_date = item
+                .get("updateTime")
+                .and_then(|v| v.as_str())
+                .map(|s| s.split(' ').next().unwrap_or(s).to_string());
+            let is_bios = cat_name.eq_ignore_ascii_case("BIOS")
+                || title.to_ascii_uppercase().starts_with("BIOS");
+            let installed_version = if is_bios {
+                (!parse_version_tuple(bios_version).is_empty()
+                    && !parse_version_tuple(&version).is_empty())
+                .then(|| bios_version.to_string())
+            } else {
+                installed_driver_version(cat_name, &title, &version, installed_entries)
+            };
+            if let Some(local) = &installed_version {
+                if !is_newer_version(&version, local) {
+                    installed.push(InstalledPackage {
+                        title,
+                        newer: is_newer_version(local, &version),
+                        installed_version: local.clone(),
+                        catalog_version: version,
+                    });
+                    continue;
+                }
+            } else if !is_bios
+                && (is_date_firmware_covered(cat_name, &title, &version, installed_entries)
+                    || is_locally_recorded_package_installed(
+                        cat_name,
+                        &title,
+                        &version,
+                        recorded_packages,
+                    ))
+            {
+                continue;
+            }
+            packages.push(DriverPackage {
+                title,
+                category: cat_name.to_string(),
+                version,
+                installed_version,
+                release_date,
+                download_url: url,
+            });
+        }
+        if complete {
+            checked_categories += 1;
+        } else {
+            failed_categories.push(cat_name.to_owned());
         }
     }
 
-    Ok(DriverCatalogResult {
+    DriverCatalogResult {
         offering_code: Some(code),
         packages,
-    })
+        installed,
+        checked_categories,
+        failed_categories,
+    }
 }
 
 fn is_trusted_driver_url(url: &str) -> bool {
@@ -913,9 +1568,9 @@ fn is_trusted_driver_url(url: &str) -> bool {
         ".dbankcloud.cn",
     ];
     !host.is_empty()
-        && ALLOWED_SUFFIXES.iter().any(|s| {
-            host == s[1..] || host.ends_with(s)
-        })
+        && ALLOWED_SUFFIXES
+            .iter()
+            .any(|s| host == s[1..] || host.ends_with(s))
 }
 
 fn safe_package_filename(title: &str, url: &str) -> String {
@@ -1017,12 +1672,23 @@ pub fn verify_authenticode_signature(path: &std::path::Path) -> Result<(), Strin
             dw_ui_context: 0,
             p_signature_settings: 0,
         };
-        let status = win_verify_trust(HWND::default(), &WINTRUST_ACTION_GENERIC_VERIFY_V2, &mut data);
+        let status = win_verify_trust(
+            HWND::default(),
+            &WINTRUST_ACTION_GENERIC_VERIFY_V2,
+            &mut data,
+        );
         data.dw_state_action = WTD_STATEACTION_CLOSE;
-        let _ = win_verify_trust(HWND::default(), &WINTRUST_ACTION_GENERIC_VERIFY_V2, &mut data);
+        let _ = win_verify_trust(
+            HWND::default(),
+            &WINTRUST_ACTION_GENERIC_VERIFY_V2,
+            &mut data,
+        );
 
         if status != 0 {
-            return Err(format!("Authenticode signature verification failed (0x{:08X})", status as u32));
+            return Err(format!(
+                "Authenticode signature verification failed (0x{:08X})",
+                status as u32
+            ));
         }
     }
     Ok(())
@@ -1174,7 +1840,9 @@ fn select_best_installer_from_paths(root: &Path, files: &[PathBuf]) -> (Option<P
             "setup.exe" | "install.exe" | "installer.exe" | "driverinstaller.exe"
         ) {
             0
-        } else if fname.contains("setup") || fname.contains("install") || fname.starts_with("dpinst")
+        } else if fname.contains("setup")
+            || fname.contains("install")
+            || fname.starts_with("dpinst")
         {
             1
         } else if ext == "msi" {
@@ -1219,7 +1887,14 @@ fn extract_single_zip_archive(zip_path: &Path, dest_dir: &Path) -> Result<Vec<Pa
          }} finally {{ $zip.Dispose() }}"
     );
     let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("Failed to extract zip archive: {e}"))?;
@@ -1312,7 +1987,9 @@ fn extract_zip_archive(zip_path: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>,
                 };
                 if !cf.starts_with(&canon_root) {
                     let _ = std::fs::remove_dir_all(dest_dir);
-                    return Err("Refused archive with path traversal outside destination.".to_string());
+                    return Err(
+                        "Refused archive with path traversal outside destination.".to_string()
+                    );
                 }
             }
         }
@@ -1522,11 +2199,12 @@ where
             }
             DriverInstallKind::InfDrivers { dir, inf_count } => {
                 if win32::is_elevated() {
-                    restore_drivers_from_dir(dir)
-                        .map(|(count, reboot_required)| InstallOutcome::InstalledInf {
+                    restore_drivers_from_dir(dir).map(|(count, reboot_required)| {
+                        InstallOutcome::InstalledInf {
                             count,
                             reboot_required,
-                        })
+                        }
+                    })
                 } else {
                     crate::hardware::privileged::run_action(
                         "install-drivers-dir",
@@ -1540,7 +2218,8 @@ where
                 }
             }
             DriverInstallKind::FolderOnly { dir } => {
-                win32::open_shell_target(&dir.to_string_lossy()).map(|_| InstallOutcome::OpenedFolder)
+                win32::open_shell_target(&dir.to_string_lossy())
+                    .map(|_| InstallOutcome::OpenedFolder)
             }
         };
 
@@ -1555,10 +2234,7 @@ where
                         slot.status = DriverInstallStatus::Idle;
                     }
                     Err(_) => {
-                        slot.status = DriverInstallStatus::ReadyToInstall {
-                            title,
-                            plan,
-                        };
+                        slot.status = DriverInstallStatus::ReadyToInstall { title, plan };
                     }
                 }
             }
@@ -1768,7 +2444,10 @@ fn run_backup_streaming(preferred_dir: std::path::PathBuf) -> Result<(String, us
     let total = count_oem_drivers();
     {
         let mut guard = BACKUP_STATUS.lock().unwrap();
-        if let DriverBackupStatus::Running { total: ref mut t, .. } = *guard {
+        if let DriverBackupStatus::Running {
+            total: ref mut t, ..
+        } = *guard
+        {
             *t = total;
         }
     }
@@ -1819,7 +2498,9 @@ fn run_backup_streaming(preferred_dir: std::path::PathBuf) -> Result<(String, us
         }
     }
 
-    let status = child.wait().map_err(|e| format!("pnputil wait failed: {e}"))?;
+    let status = child
+        .wait()
+        .map_err(|e| format!("pnputil wait failed: {e}"))?;
     if !status.success() {
         return Err(format!("pnputil exited with code {:?}", status.code()));
     }
@@ -1840,7 +2521,10 @@ mod backup_tests {
             extract_oem_inf("Опубликованное имя:     oem83.inf"),
             Some(("oem83.inf".into(), None))
         );
-        assert_eq!(extract_oem_inf("Driver package exported successfully."), None);
+        assert_eq!(
+            extract_oem_inf("Driver package exported successfully."),
+            None
+        );
     }
 
     #[test]
@@ -1860,6 +2544,193 @@ mod backup_tests {
         assert_eq!(url_enc("abc_123-x.y"), "abc_123-x.y");
     }
 
+    // Real HONOR feed labels. Class, Windows description, installed version,
+    // support category, package title and version supplied by HONOR.
+    const DISPLAY: &str = "{4d36e968-e325-11ce-bfc1-08002be10318}";
+    const NET: &str = "{4d36e972-e325-11ce-bfc1-08002be10318}";
+    const SYSTEM: &str = "{4d36e97d-e325-11ce-bfc1-08002be10318}";
+    const SOFTWARE: &str = "{5c4c3332-344d-483c-8739-259e934c9cc8}";
+    const MAGICBOOK: [(&str, &str, &str, &str, &str, &str); 9] = [
+        (
+            DISPLAY,
+            "NVIDIA GeForce RTX 5070 Laptop GPU",
+            "32.0.16.1742",
+            "Графическая плата",
+            "NvGraphics 32.0.15.9174_Firmware",
+            "32.0.15.9174",
+        ),
+        (
+            NET,
+            "Intel(R) Wi-Fi 6E AX211 160MHz",
+            "24.50.0.4",
+            "Беспроводная сеть",
+            "IntelWLAN 23.140.0.3_Firmware",
+            "23.140.0.3",
+        ),
+        (
+            SYSTEM,
+            "Intel(R) Platform Monitoring Technology (PMT) Driver",
+            "3.1.2.6",
+            "Прочее",
+            "iPMT 3.1.2.6_Firmware AGWY",
+            "3.1.2.6",
+        ),
+        (
+            "{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}",
+            "Intel(R) AI Boost",
+            "32.0.100.3103",
+            "Прочее",
+            "iVPU 32.0.100.3103_Firmware",
+            "32.0.100.3103",
+        ),
+        (
+            SYSTEM,
+            "Intel(R) Serial IO GPIO Host Controller - INTC105E",
+            "30.100.2418.12",
+            "Прочее",
+            "IntelSerialIO 30.100.2418.12_Firmware AGWP",
+            "30.100.2418.12",
+        ),
+        (
+            SYSTEM,
+            "Intel(R) Management Engine Interface #1",
+            "2433.6.3.0",
+            "Прочее",
+            "IntelME 2433.6.3.0_Firmware AHDE",
+            "2433.6.3.0",
+        ),
+        (
+            EXTENSION_CLASS,
+            "honorcamera",
+            "1.0.0.36",
+            "Прочее",
+            "HonorCamera 1.0.0.36_Firmware",
+            "1.0.0.36",
+        ),
+        (
+            "{ce10200c-3d93-4995-8b32-ba53ec716f73}",
+            "Virtual HID driver Device",
+            "1.0.24.14",
+            "Прочее",
+            "VHID 1.0.24.14_Firmware AGXG",
+            "1.0.24.14",
+        ),
+        (
+            SOFTWARE,
+            "Windows Studio Effects Driver",
+            "1.0.41.0",
+            "Прочее",
+            "MSFTMEP 1.0.41.0_Firmware AGXF",
+            "1.0.41.0",
+        ),
+    ];
+
+    fn device(class: &str, name: &str, version: &str) -> InstalledDriverEntry {
+        InstalledDriverEntry {
+            version: parse_version_tuple(version),
+            date_yyyymmdd: None,
+            class_guid: class.into(),
+            desc_lower: name.to_lowercase(),
+        }
+    }
+
+    fn magicbook_catalog(entries: &[InstalledDriverEntry]) -> DriverCatalogResult {
+        use serde_json::json;
+        let cats = ["Графическая плата", "Беспроводная сеть", "Прочее"]
+            .map(|name| json!({"knowTypeId":name, "knowTypeName":name}));
+        collect_catalog_from_policies("test".into(), "3.04", &cats, entries, None, |id| {
+            let rows: Vec<_> = MAGICBOOK
+                .iter()
+                .filter(|row| row.3 == id)
+                .map(|row| {
+                    json!({"resourceTitle":row.4, "versionNumber":row.5,
+                    "downloadUrl":"https://update.platform.hihonorcloud.com/example.zip"})
+                })
+                .collect();
+            Ok(json!({"responseData":{"detailList":rows}}))
+        })
+    }
+
+    #[test]
+    fn magicbook_catalog_separates_equal_newer_and_actual_updates() {
+        let mut entries = MAGICBOOK.map(|(class, name, local, ..)| device(class, name, local));
+        let result = magicbook_catalog(&entries);
+        assert!(result.packages.is_empty());
+        assert_eq!(result.installed.len(), 9);
+        assert_eq!(result.installed.iter().filter(|item| item.newer).count(), 2);
+        for (item, expected) in result.installed.iter().zip(MAGICBOOK) {
+            assert_eq!(item.installed_version, expected.2);
+            assert_eq!(item.catalog_version, expected.5);
+        }
+        entries[0].version = parse_version_tuple("31.0.101.5590");
+        entries[1].version = parse_version_tuple("23.90.0.5");
+        let result = magicbook_catalog(&entries);
+        assert_eq!(result.packages.len(), 2);
+        assert_eq!(
+            result.packages[0].installed_version.as_deref(),
+            Some("31.0.101.5590")
+        );
+        assert_eq!(
+            result.packages[1].installed_version.as_deref(),
+            Some("23.90.0.5")
+        );
+    }
+
+    #[test]
+    fn unverified_or_conflicting_devices_cannot_hide_honor_updates() {
+        let entries = [
+            device(DISPLAY, "Intel Arc Graphics", "32.0.101.9901"),
+            device(NET, "Intel Ethernet Controller", "30.1.1.1"),
+            device(
+                SOFTWARE,
+                "Intel Management Engine WMI Provider",
+                "2436.6.5.0",
+            ),
+            device(SYSTEM, "Intel Serial IO I2C Host", "30.100.2418.12"),
+            device(SYSTEM, "Intel Serial IO GPIO Host", "30.100.2418.11"),
+            device(SOFTWARE, "Windows Camera Effects", "1.0.41.0"),
+            device(
+                "{ca3e7ab9-b4c3-4ae6-8251-579ef933890f}",
+                "FHD Camera",
+                "10.0.26100.1",
+            ),
+        ];
+        let result = magicbook_catalog(&entries);
+        assert!(result.installed.is_empty());
+        assert_eq!(result.packages.len(), 9);
+        assert!(result
+            .packages
+            .iter()
+            .all(|package| package.installed_version.is_none()));
+    }
+
+    #[test]
+    fn camera_extension_requires_vendor_catalog_and_version_section() {
+        let inf = "[Version]\r\nClass = Extension\r\nCatalogFile = HonorCamera.cat ; comment\r\nDriverVer=12/13/2024,1.0.0.36\r\n[Other]\r\nDriverVer=1/1/2025,2.0.0.1";
+        let wide: Vec<_> = format!("\u{feff}{inf}")
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for bytes in [inf.as_bytes(), wide.as_slice()] {
+            let entry = camera_extension(bytes).unwrap();
+            assert_eq!(entry.version, [1, 0, 0, 36]);
+            assert!(is_already_installed_driver(
+                "Other",
+                "HonorCamera",
+                "1.0.0.36",
+                &[entry]
+            ));
+        }
+        for bad in [
+            inf.replace("HonorCamera", "Other"),
+            inf.replace("Extension", "Camera"),
+            inf.replace("1.0.0.36", "broken"),
+            inf.replace("[Version]", "[Other]"),
+        ] {
+            assert!(camera_extension(bad.as_bytes()).is_none());
+        }
+    }
+
     #[test]
     fn compares_driver_and_bios_versions_accurately() {
         assert_eq!(parse_version_tuple("V3.04"), vec![3, 4]);
@@ -1869,9 +2740,90 @@ mod backup_tests {
         assert!(!is_newer_version("3.04", "3.04"));
         assert!(!is_newer_version("3.03", "3.04"));
 
-        let installed = vec![vec![31, 0, 101, 5590], vec![23, 40, 0, 4]];
-        assert!(is_already_installed_driver("31.0.101.5590", &installed));
-        assert!(!is_already_installed_driver("31.0.101.5600", &installed));
+        let installed = vec![
+            InstalledDriverEntry {
+                version: vec![31, 0, 101, 5590],
+                date_yyyymmdd: None,
+                class_guid: "{4d36e968-e325-11ce-bfc1-08002be10318}".into(),
+                desc_lower: "intel(r) arc(tm) graphics".into(),
+            },
+            InstalledDriverEntry {
+                version: vec![23, 40, 0, 4],
+                date_yyyymmdd: None,
+                class_guid: "{4d36e972-e325-11ce-bfc1-08002be10318}".into(),
+                desc_lower: "intel(r) wi-fi 6e ax211 160mhz".into(),
+            },
+        ];
+        assert!(is_already_installed_driver(
+            "Graphics",
+            "Intel Arc Graphics Driver",
+            "31.0.101.5590",
+            &installed
+        ));
+        assert!(!is_already_installed_driver(
+            "Graphics",
+            "Intel Arc Graphics Driver",
+            "31.0.101.5600",
+            &installed
+        ));
+    }
+
+    #[test]
+    fn binds_installed_version_check_to_matching_component_and_class() {
+        let installed = vec![
+            InstalledDriverEntry {
+                version: vec![10, 0, 2200, 1],
+                date_yyyymmdd: None,
+                class_guid: "{4d36e96c-e325-11ce-bfc1-08002be10318}".into(),
+                desc_lower: "realtek(r) audio".into(),
+            },
+            InstalledDriverEntry {
+                version: vec![32, 0, 15, 9174],
+                date_yyyymmdd: None,
+                class_guid: "{4d36e968-e325-11ce-bfc1-08002be10318}".into(),
+                desc_lower: "nvidia geforce rtx 5070 laptop gpu".into(),
+            },
+        ];
+        // Unrelated audio device with identical version must not mark Graphics update installed.
+        assert!(!is_already_installed_driver(
+            "Graphics",
+            "Intel Arc Graphics Driver",
+            "10.0.2200.1",
+            &installed
+        ));
+        // Installed NVIDIA driver must not satisfy an Intel Graphics package of same version.
+        assert!(!is_already_installed_driver(
+            "Graphics",
+            "Intel Arc Graphics Driver",
+            "32.0.15.9174",
+            &installed
+        ));
+        // Matching NVIDIA Graphics package is detected as installed.
+        assert!(is_already_installed_driver(
+            "Graphics",
+            "NVIDIA GeForce VGA Driver",
+            "32.0.15.9174",
+            &installed
+        ));
+        // Short "BT" token routes to Bluetooth class, not unrelated Intel/other devices.
+        let intel_only = vec![InstalledDriverEntry {
+            version: vec![23, 60, 0, 1],
+            date_yyyymmdd: None,
+            class_guid: "{4d36e972-e325-11ce-bfc1-08002be10318}".into(),
+            desc_lower: "intel(r) wi-fi 6e ax211".into(),
+        }];
+        assert!(!is_already_installed_driver(
+            "BT",
+            "Intel BT Driver",
+            "23.60.0.1",
+            &intel_only
+        ));
+        assert!(!is_already_installed_driver(
+            "Misc",
+            "Intel Sensor Hub",
+            "23.60.0.1",
+            &intel_only
+        ));
     }
 
     #[test]
@@ -1879,17 +2831,32 @@ mod backup_tests {
         assert!(is_excluded_driver_entry("Software", "HONOR PC Manager"));
         assert!(is_excluded_driver_entry("OSD", "Honor OSD Service"));
         assert!(!is_excluded_driver_entry("BIOS", "BIOS Update 3.05"));
-        assert!(!is_excluded_driver_entry("Graphics", "Intel Arc Graphics Driver"));
+        assert!(!is_excluded_driver_entry(
+            "Graphics",
+            "Intel Arc Graphics Driver"
+        ));
     }
 
     #[test]
     fn validates_trusted_driver_download_domains_only() {
-        assert!(is_trusted_driver_url("https://update.platform.hihonorcloud.com/pkg/bios.exe"));
-        assert!(is_trusted_driver_url("https://consumer-tkbdownload.huawei.com/driver.zip"));
-        assert!(is_trusted_driver_url("https://update.dbankcdn.com/download/chipset.exe"));
-        assert!(!is_trusted_driver_url("http://update.platform.hihonorcloud.com/pkg/bios.exe"));
-        assert!(!is_trusted_driver_url("https://evil-hihonor.com/malware.exe"));
-        assert!(!is_trusted_driver_url("file:///C:/Windows/System32/cmd.exe"));
+        assert!(is_trusted_driver_url(
+            "https://update.platform.hihonorcloud.com/pkg/bios.exe"
+        ));
+        assert!(is_trusted_driver_url(
+            "https://consumer-tkbdownload.huawei.com/driver.zip"
+        ));
+        assert!(is_trusted_driver_url(
+            "https://update.dbankcdn.com/download/chipset.exe"
+        ));
+        assert!(!is_trusted_driver_url(
+            "http://update.platform.hihonorcloud.com/pkg/bios.exe"
+        ));
+        assert!(!is_trusted_driver_url(
+            "https://evil-hihonor.com/malware.exe"
+        ));
+        assert!(!is_trusted_driver_url(
+            "file:///C:/Windows/System32/cmd.exe"
+        ));
         assert!(!is_trusted_driver_url(""));
     }
 
@@ -1913,7 +2880,10 @@ mod backup_tests {
     #[test]
     fn matches_short_driver_tokens_only_as_whole_words() {
         assert!(matches_driver_token("INTEL AI BOOST NPU DRIVER", "NPU"));
-        assert!(!matches_driver_token("MICROSOFT INPUT CONFIGURATION DEVICE", "NPU"));
+        assert!(!matches_driver_token(
+            "MICROSOFT INPUT CONFIGURATION DEVICE",
+            "NPU"
+        ));
         assert!(matches_driver_token("MAGICBOOK PRO 16", "MAGICBOOK"));
     }
 
@@ -1957,7 +2927,10 @@ mod backup_tests {
 
         assert!(is_bios_package("MagicBook Pro 16 BIOS 1.12", "Drivers"));
         assert!(is_bios_package("System Update", "BIOS Firmware"));
-        assert!(!is_bios_package("FingerPrint_20250522_Firmware", "Firmware"));
+        assert!(!is_bios_package(
+            "FingerPrint_20250522_Firmware",
+            "Firmware"
+        ));
         assert!(!is_bios_package("Intel Wireless Bluetooth", "Bluetooth"));
     }
 
@@ -2053,7 +3026,9 @@ mod backup_tests {
         let (exe, infs) = select_best_installer_from_paths(&extract_dir, &files);
         assert_eq!(infs, 0);
         assert_eq!(
-            exe.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+            exe.as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
             Some("FingerPrint_20250523.exe")
         );
 
@@ -2104,6 +3079,68 @@ mod backup_tests {
     }
 
     #[test]
+    fn distinct_device_models_and_audio_do_not_hide_updates() {
+        for (old, new) in [
+            ("Intel Wi-Fi AX201", "Intel Wi-Fi AX211"),
+            ("NVIDIA GeForce RTX 4050", "NVIDIA GeForce RTX 4060"),
+            ("Realtek RTL8852BE", "Realtek RTL8822BE"),
+        ] {
+            let store = upsert_installed_package_store(None, "Driver", old, "1.2.3.4");
+            assert!(!is_locally_recorded_package_installed(
+                "Driver",
+                new,
+                "1.2.3.4",
+                Some(&store)
+            ));
+            assert!(!matches_device_model(
+                &new.to_lowercase(),
+                &old.to_lowercase()
+            ));
+            assert!(matches_device_model(
+                &new.to_lowercase(),
+                &new.to_lowercase()
+            ));
+        }
+        let audio = InstalledDriverEntry {
+            version: vec![1, 2, 3, 4],
+            date_yyyymmdd: None,
+            class_guid: "{4d36e96c-e325-11ce-bfc1-08002be10318}".into(),
+            desc_lower: "nvidia high definition audio".into(),
+        };
+        assert!(!is_already_installed_driver(
+            "Graphics",
+            "NVIDIA Graphics Driver",
+            "1.2.3.4",
+            &[audio]
+        ));
+    }
+
+    #[test]
+    fn malformed_catalog_rows_keep_valid_packages_but_prevent_all_clear() {
+        use serde_json::json;
+        let cats = [
+            json!({"knowTypeId":"ok","knowTypeName":"WLAN"}),
+            json!({"knowTypeId":7,"knowTypeName":"Graphics"}),
+            json!({"knowTypeId":"empty","knowTypeName":"Audio"}),
+        ];
+        for bad in [json!(null), json!({"versionNumber":"1.0"})] {
+            let result =
+                collect_catalog_from_policies("code".into(), "1", &cats, &[], None, |id| {
+                    let rows = if id == "empty" {
+                        json!([])
+                    } else {
+                        json!([bad, {"resourceTitle":"Wi-Fi","versionNumber":"1.2.3.4",
+                        "downloadUrl":"https://update.platform.hihonorcloud.com/w.exe"}])
+                    };
+                    Ok(json!({"responseData":{"detailList":rows}}))
+                });
+            assert_eq!(result.checked_categories, 1);
+            assert_eq!(result.failed_categories, ["WLAN", "Graphics"]);
+            assert_eq!(result.packages.len(), 1);
+        }
+    }
+
+    #[test]
     fn tracks_confirmed_firmware_packages_without_hiding_newer_versions() {
         let store = upsert_installed_package_store(
             None,
@@ -2123,5 +3160,284 @@ mod backup_tests {
             "20260601",
             Some(&store),
         ));
+    }
+
+    #[test]
+    fn tracks_partial_category_failures_and_filters_oem_and_bios_in_catalog() {
+        let cats = vec![
+            serde_json::json!({"knowTypeId": "1", "knowTypeName": "BIOS"}),
+            serde_json::json!({"knowTypeId": "2", "knowTypeName": "Audio"}),
+            serde_json::json!({"knowTypeId": "3", "knowTypeName": "Graphics"}),
+            serde_json::json!({"knowTypeId": "4", "knowTypeName": "HONOR PC Manager"}),
+        ];
+        let installed = vec![InstalledDriverEntry {
+            version: vec![32, 0, 15, 9174],
+            date_yyyymmdd: None,
+            class_guid: "{4d36e968-e325-11ce-bfc1-08002be10318}".into(),
+            desc_lower: "nvidia geforce rtx 5070 laptop gpu".into(),
+        }];
+        let res = collect_catalog_from_policies(
+            "OFFER1".into(),
+            "3.04",
+            &cats,
+            &installed,
+            None,
+            |cat_id| match cat_id {
+                "1" => Ok(serde_json::json!({
+                    "responseData": {
+                        "detailList": [
+                            {"resourceTitle": "BIOS 3.04", "versionNumber": "3.04", "downloadUrl": "https://update.platform.hihonorcloud.com/b304.exe"},
+                            {"resourceTitle": "BIOS 3.05", "versionNumber": "3.05", "downloadUrl": "https://update.platform.hihonorcloud.com/b305.exe", "updateTime": "2026-05-01 12:00:00"}
+                        ]
+                    }
+                })),
+                "2" => Err("timeout".into()),
+                "3" => Ok(serde_json::json!({
+                    "responseData": {
+                        "detailList": [
+                            {"resourceTitle": "NVIDIA GeForce VGA Driver", "versionNumber": "32.0.15.9174", "downloadUrl": "https://update.platform.hihonorcloud.com/nv.exe"},
+                            {"resourceTitle": "Intel Arc Graphics Driver", "versionNumber": "32.0.101.6651", "downloadUrl": "https://update.platform.hihonorcloud.com/arc.exe"}
+                        ]
+                    }
+                })),
+                _ => Err("unexpected".into()),
+            },
+        );
+        assert_eq!(res.checked_categories, 2);
+        assert_eq!(res.failed_categories, vec!["Audio".to_string()]);
+        assert_eq!(res.packages.len(), 2);
+        assert_eq!(res.packages[0].title, "BIOS 3.05");
+        assert_eq!(res.packages[0].release_date.as_deref(), Some("2026-05-01"));
+        assert_eq!(res.packages[1].title, "Intel Arc Graphics Driver");
+
+        // Category returning JSON without detailList must be counted as failed, NOT checked
+        let malformed = collect_catalog_from_policies(
+            "OFFER1".into(),
+            "3.04",
+            &[serde_json::json!({"knowTypeId": "9", "knowTypeName": "Chipset"})],
+            &[],
+            None,
+            |_| Ok(serde_json::json!({"responseData": {}})),
+        );
+        assert_eq!(malformed.checked_categories, 0);
+        assert_eq!(malformed.failed_categories, vec!["Chipset".to_string()]);
+    }
+
+    #[test]
+    fn matches_multilingual_driver_domains_without_cross_contaminating_vendors() {
+        let entries = vec![
+            InstalledDriverEntry {
+                version: vec![6, 0, 9600, 1],
+                date_yyyymmdd: None,
+                class_guid: "{4d36e96c-e325-11ce-bfc1-08002be10318}".into(),
+                desc_lower: "realtek(r) audio".into(),
+            },
+            InstalledDriverEntry {
+                version: vec![2024, 0, 10, 220],
+                date_yyyymmdd: None,
+                class_guid: "{4d36e972-e325-11ce-bfc1-08002be10318}".into(),
+                desc_lower: "realtek 8852be wireless lan wi-fi 6".into(),
+            },
+            InstalledDriverEntry {
+                version: vec![23, 80, 0, 3],
+                date_yyyymmdd: None,
+                class_guid: "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}".into(),
+                desc_lower: "intel(r) wireless bluetooth(r)".into(),
+            },
+            InstalledDriverEntry {
+                version: vec![10, 0, 26100, 1],
+                date_yyyymmdd: None,
+                class_guid: "{ca3e7ab9-b4c3-4ae6-8251-579ef933890f}".into(),
+                desc_lower: "integrated ir camera".into(),
+            },
+            InstalledDriverEntry {
+                version: vec![20, 1, 0, 1012],
+                date_yyyymmdd: None,
+                class_guid: "{4d36e97b-e325-11ce-bfc1-08002be10318}".into(),
+                desc_lower: "intel rst vmd controller".into(),
+            },
+        ];
+        // Realtek Audio version must not satisfy Realtek WLAN package and vice versa
+        assert!(!is_already_installed_driver(
+            "Беспроводная сеть",
+            "Realtek WLAN Driver",
+            "6.0.9600.1",
+            &entries
+        ));
+        assert!(is_already_installed_driver(
+            "Беспроводная сеть",
+            "Realtek WLAN Driver",
+            "2024.0.10.220",
+            &entries
+        ));
+        assert!(is_already_installed_driver(
+            "声卡",
+            "Realtek Audio",
+            "6.0.9600.1",
+            &entries
+        ));
+        // Short "BT" matches Bluetooth class
+        assert!(is_already_installed_driver(
+            "BT",
+            "Intel BT Driver",
+            "23.80.0.3",
+            &entries
+        ));
+        // Camera and RST/Storage in Russian/English
+        assert!(is_already_installed_driver(
+            "Камера",
+            "Webcam Driver",
+            "10.0.26100.1",
+            &entries
+        ));
+        assert!(is_already_installed_driver(
+            "Накопитель",
+            "Intel RST VMD Driver",
+            "20.1.0.1012",
+            &entries
+        ));
+
+        // Realtek PCIe GbE Ethernet with version 1.2.3.4 must hide NEITHER Intel Wi-Fi NOR Realtek Audio
+        let gbe_only = vec![InstalledDriverEntry {
+            version: vec![1, 2, 3, 4],
+            date_yyyymmdd: None,
+            class_guid: "{4d36e972-e325-11ce-bfc1-08002be10318}".into(),
+            desc_lower: "realtek pcie gbe family controller".into(),
+        }];
+        assert!(!is_already_installed_driver(
+            "WLAN",
+            "Intel Wi-Fi Driver",
+            "1.2.3.4",
+            &gbe_only
+        ));
+        assert!(!is_already_installed_driver(
+            "Audio",
+            "Realtek Audio Driver",
+            "1.2.3.4",
+            &gbe_only
+        ));
+        assert!(is_already_installed_driver(
+            "LAN",
+            "Realtek Ethernet Driver",
+            "1.2.3.4",
+            &gbe_only
+        ));
+
+        // Realtek Bluetooth adapter v1.2.3.4 must NOT hide Intel Wireless Bluetooth v1.2.3.4
+        let realtek_bt = vec![InstalledDriverEntry {
+            version: vec![1, 2, 3, 4],
+            date_yyyymmdd: None,
+            class_guid: "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}".into(),
+            desc_lower: "realtek bluetooth adapter".into(),
+        }];
+        assert!(!is_already_installed_driver(
+            "Bluetooth",
+            "Intel Wireless Bluetooth",
+            "1.2.3.4",
+            &realtek_bt
+        ));
+        assert!(is_already_installed_driver(
+            "Bluetooth",
+            "Realtek Bluetooth Driver",
+            "1.2.3.4",
+            &realtek_bt
+        ));
+
+        // Intel Wi-Fi 6 AX201 v1.2.3.4 must NOT hide Broadcom / MediaTek / Qualcomm Wi-Fi packages
+        let intel_wifi = vec![InstalledDriverEntry {
+            version: vec![1, 2, 3, 4],
+            date_yyyymmdd: None,
+            class_guid: "{4d36e972-e325-11ce-bfc1-08002be10318}".into(),
+            desc_lower: "intel(r) wi-fi 6 ax201 160mhz".into(),
+        }];
+        assert!(!is_already_installed_driver(
+            "WLAN",
+            "Broadcom Wi-Fi Driver",
+            "1.2.3.4",
+            &intel_wifi
+        ));
+        assert!(!is_already_installed_driver(
+            "WLAN",
+            "MediaTek Wi-Fi Driver",
+            "1.2.3.4",
+            &intel_wifi
+        ));
+        assert!(is_already_installed_driver(
+            "WLAN",
+            "Intel Wi-Fi Driver",
+            "1.2.3.4",
+            &intel_wifi
+        ));
+
+        // Intel Wireless Bluetooth must NOT hide Intel Wi-Fi due to word "wireless"
+        let intel_bt = vec![InstalledDriverEntry {
+            version: vec![1, 2, 3, 4],
+            date_yyyymmdd: None,
+            class_guid: "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}".into(),
+            desc_lower: "intel(r) wireless bluetooth(r)".into(),
+        }];
+        assert!(!is_already_installed_driver(
+            "WLAN",
+            "Intel Wi-Fi Driver",
+            "1.2.3.4",
+            &intel_bt
+        ));
+
+        // Intel Iris Xe Graphics must NOT hide AMD Radeon Graphics of same version
+        let iris_only = vec![InstalledDriverEntry {
+            version: vec![1, 2, 3, 4],
+            date_yyyymmdd: None,
+            class_guid: "{4d36e968-e325-11ce-bfc1-08002be10318}".into(),
+            desc_lower: "intel(r) iris(r) xe graphics".into(),
+        }];
+        assert!(!is_already_installed_driver(
+            "Graphics",
+            "AMD Radeon Graphics",
+            "1.2.3.4",
+            &iris_only
+        ));
+        assert!(is_already_installed_driver(
+            "Graphics",
+            "Intel Iris Xe Graphics",
+            "1.2.3.4",
+            &iris_only
+        ));
+    }
+
+    #[test]
+    fn prunes_only_matching_recorded_packages_from_catalog() {
+        let store = upsert_installed_package_store(
+            None,
+            "Отпечаток пальца",
+            "FingerPrint 20250522_Firmware",
+            "20250522",
+        );
+        let mut catalog = DriverCatalogResult {
+            offering_code: Some("OFFER1".into()),
+            installed: Vec::new(),
+            packages: vec![
+                DriverPackage {
+                    title: "FingerPrint 20250522_Firmware".into(),
+                    category: "Отпечаток пальца".into(),
+                    version: "20250522".into(),
+                    installed_version: None,
+                    release_date: None,
+                    download_url: "https://update.platform.hihonorcloud.com/fp1.zip".into(),
+                },
+                DriverPackage {
+                    title: "FingerPrint 20260601_Firmware".into(),
+                    category: "Отпечаток пальца".into(),
+                    version: "20260601".into(),
+                    installed_version: None,
+                    release_date: None,
+                    download_url: "https://update.platform.hihonorcloud.com/fp2.zip".into(),
+                },
+            ],
+            checked_categories: 1,
+            failed_categories: Vec::new(),
+        };
+        prune_recorded_packages_with(&mut catalog, Some(&store));
+        assert_eq!(catalog.packages.len(), 1);
+        assert_eq!(catalog.packages[0].version, "20260601");
     }
 }

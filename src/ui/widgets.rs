@@ -13,24 +13,73 @@ impl UiColors {
     pub(crate) fn for_mode(dark: bool) -> Self {
         if dark {
             Self {
-                accent: Brush::Solid(Color { a: 255, r: 0x4C, g: 0xC2, b: 0xFF }),
-                secondary: Brush::Solid(Color { a: 255, r: 0xC5, g: 0xC5, b: 0xC5 }),
-                tertiary: Brush::Solid(Color { a: 255, r: 0x9A, g: 0x9A, b: 0x9A }),
-                divider: Brush::Solid(Color { a: 255, r: 0x3A, g: 0x3A, b: 0x3A }),
-                control_stroke: Brush::Solid(Color { a: 255, r: 0x9F, g: 0x9F, b: 0x9F }),
+                accent: Brush::Solid(Color {
+                    a: 255,
+                    r: 0x4C,
+                    g: 0xC2,
+                    b: 0xFF,
+                }),
+                secondary: Brush::Solid(Color {
+                    a: 255,
+                    r: 0xC5,
+                    g: 0xC5,
+                    b: 0xC5,
+                }),
+                tertiary: Brush::Solid(Color {
+                    a: 255,
+                    r: 0x9A,
+                    g: 0x9A,
+                    b: 0x9A,
+                }),
+                divider: Brush::Solid(Color {
+                    a: 255,
+                    r: 0x3A,
+                    g: 0x3A,
+                    b: 0x3A,
+                }),
+                control_stroke: Brush::Solid(Color {
+                    a: 255,
+                    r: 0x9F,
+                    g: 0x9F,
+                    b: 0x9F,
+                }),
             }
         } else {
             Self {
-                accent: Brush::Solid(Color { a: 255, r: 0x00, g: 0x5F, b: 0xB8 }),
-                secondary: Brush::Solid(Color { a: 255, r: 0x5D, g: 0x5D, b: 0x5D }),
-                tertiary: Brush::Solid(Color { a: 255, r: 0x76, g: 0x76, b: 0x76 }),
-                divider: Brush::Solid(Color { a: 255, r: 0xE0, g: 0xE0, b: 0xE0 }),
-                control_stroke: Brush::Solid(Color { a: 255, r: 0x87, g: 0x87, b: 0x87 }),
+                accent: Brush::Solid(Color {
+                    a: 255,
+                    r: 0x00,
+                    g: 0x5F,
+                    b: 0xB8,
+                }),
+                secondary: Brush::Solid(Color {
+                    a: 255,
+                    r: 0x5D,
+                    g: 0x5D,
+                    b: 0x5D,
+                }),
+                tertiary: Brush::Solid(Color {
+                    a: 255,
+                    r: 0x76,
+                    g: 0x76,
+                    b: 0x76,
+                }),
+                divider: Brush::Solid(Color {
+                    a: 255,
+                    r: 0xE0,
+                    g: 0xE0,
+                    b: 0xE0,
+                }),
+                control_stroke: Brush::Solid(Color {
+                    a: 255,
+                    r: 0x87,
+                    g: 0x87,
+                    b: 0x87,
+                }),
             }
         }
     }
 }
-
 
 pub(crate) fn section_title(title: &str) -> View {
     TextBlock::new()
@@ -465,19 +514,16 @@ pub(crate) fn quick_tile(
                                 .foreground(c.accent)
                                 .vertical_alignment(VerticalAlignment::Center)
                                 .grid_column(0),
-                            StackPanel::new()
-                                .spacing(2.0)
-                                .grid_column(1)
-                                .children((
-                                    TextBlock::new()
-                                        .text(label)
-                                        .font_size(13.0)
-                                        .foreground(c.secondary),
-                                    TextBlock::new()
-                                        .text(value)
-                                        .font_size(15.0)
-                                        .font_weight(FontWeight::SEMI_BOLD),
-                                )),
+                            StackPanel::new().spacing(2.0).grid_column(1).children((
+                                TextBlock::new()
+                                    .text(label)
+                                    .font_size(13.0)
+                                    .foreground(c.secondary),
+                                TextBlock::new()
+                                    .text(value)
+                                    .font_size(15.0)
+                                    .font_weight(FontWeight::SEMI_BOLD),
+                            )),
                             FontIcon::new()
                                 .glyph(sign)
                                 .font_size(13.0)
@@ -490,7 +536,14 @@ pub(crate) fn quick_tile(
         .into()
 }
 
-pub(crate) fn hw_cell(glyph: &str, title: &str, value: &str, col: i32, row: i32, c: UiColors) -> View {
+pub(crate) fn hw_cell(
+    glyph: &str,
+    title: &str,
+    value: &str,
+    col: i32,
+    row: i32,
+    c: UiColors,
+) -> View {
     Border::new()
         .background(Brush::Theme(ThemeBrush::CardBackground))
         .border_brush(Brush::Theme(ThemeBrush::CardStroke))
@@ -510,24 +563,20 @@ pub(crate) fn hw_cell(glyph: &str, title: &str, value: &str, col: i32, row: i32,
                         .foreground(c.secondary)
                         .vertical_alignment(VerticalAlignment::Center)
                         .grid_column(0),
-                    StackPanel::new()
-                        .spacing(4.0)
-                        .grid_column(1)
-                        .children((
-                            TextBlock::new()
-                                .text(title)
-                                .font_size(13.0)
-                                .foreground(c.secondary),
-                            TextBlock::new()
-                                .text(value)
-                                .font_size(16.0)
-                                .font_weight(FontWeight::SEMI_BOLD),
-                        )),
+                    StackPanel::new().spacing(4.0).grid_column(1).children((
+                        TextBlock::new()
+                            .text(title)
+                            .font_size(13.0)
+                            .foreground(c.secondary),
+                        TextBlock::new()
+                            .text(value)
+                            .font_size(16.0)
+                            .font_weight(FontWeight::SEMI_BOLD),
+                    )),
                 )),
         )
         .into()
 }
-
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stepper_row(
@@ -597,7 +646,6 @@ pub(crate) fn stepper_row(
         .children((text_col, controls))
         .into()
 }
-
 
 pub(crate) fn dimmed_card(rows: Vec<View>, enabled: bool, c: UiColors) -> View {
     let mut children = Vec::with_capacity(rows.len() * 2);

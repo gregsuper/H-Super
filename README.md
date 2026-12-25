@@ -5,10 +5,10 @@
 # H-Super
 
 **A tiny, fast alternative to HONOR & HUAWEI PC Manager.**<br>
-One ~3.1 MB exe in English, Russian, and Simplified Chinese. No background services, no telemetry, no ads, ~0.2 MB working set in the tray.
+One ~3.3 MB exe in English, Russian, and Simplified Chinese. No background services, no telemetry, no ads, ~0.2 MB trimmed working set in the tray.
 
 [![License: GPL v3](https://img.shields.io/badge/license-GPL%20v3-0b7a6b?style=flat-square)](LICENSE)
-![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=flat-square)
+![Windows 11](https://img.shields.io/badge/Windows-11%20x64-0078d4?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-Pure%20Native-dea584?style=flat-square)
 
 **[Download the latest release](https://github.com/gregsuper/H-Super/releases/latest)**
@@ -22,12 +22,12 @@ One ~3.1 MB exe in English, Russian, and Simplified Chinese. No background servi
 
 ## At a glance
 
-- **Tiny and quiet:** one ~3.1 MB native Rust executable (`HSuper.exe`). Uses a persistent WMI session, backs off sensor polling when idle, runs in Windows 11 Efficiency Mode (EcoQoS) in the tray, and trims its working set to ~0.2 MB.
-- **Broad laptop support (2019–2026):** works across modern **HONOR MagicBook** (including Core Ultra + RTX dGPU models with Hunter mode & GPU MUX) and older **HONOR / HUAWEI MateBook** platforms (`HBB-WX9`, Huawei PC Manager WMI/OSD events, HID PnP touchpad fallback, EC-only keyboard backlight auto-detection).
-- **Private:** no telemetry, no accounts, no ads, no silent auto-updater. Network requests happen only when you check for driver updates or enable the optional weekly GitHub release check.
+- **Tiny and quiet:** one ~3.3 MB native Rust executable (`HSuper.exe`; uses the system Windows App Runtime 2.x package). Uses a persistent WMI session, backs off sensor polling when idle, runs in Windows 11 Efficiency Mode (EcoQoS) in the tray, and trims its working set to ~0.2 MB.
+- **Broad laptop support (2019–2026):** verified across modern **HONOR MagicBook** (including Core Ultra + RTX dGPU models with Hunter mode & GPU MUX) and older **HONOR** laptops on the HUAWEI PC Manager platform (`HBB-WX9`, `HwOsd` WMI/OSD events, HID PnP touchpad fallback, EC-only keyboard backlight auto-detection); **HUAWEI MateBook** compatibility uses the same `HwOsd` / Win32 / HID stack *(community reports welcome)*.
+- **Private:** no telemetry, no accounts, no ads, no silent auto-downloads. Network requests happen only when you check for driver updates on the Drivers page or via the weekly GitHub release check (enabled by default; toggleable anytime in **Settings**).
 - **Speaks your language:** English, Russian (`ru`), and Simplified Chinese (`zh`), following Windows or your choice in Settings.
 - **Self-healing:** detects missing admin rights or missing OEM WMI driver (`HnOsd`/`HwOsd`), auto-repairs broken Task Scheduler tasks, re-applies BIOS/EC settings after sleep/hibernate resume, logs panics and shutdowns, and adapts UI controls to your laptop's actual BIOS capabilities.
-- **Tested:** 140 automated unit tests (covering BIOS encoding, fan curves, model-specific power limits, NVAPI/NVML/battery/Wi-Fi ABI layouts, dGPU `D0`/`D3cold` power state parsing, CPU Turbo/iGPU/shadow boost curves, metrics PNG rasterizer & CSV logging, Win-key lock & 1–3 key chord hooks, audio endpoint sorting, DDC/CI scaling, tray menu routing, OEM service & download/nested-zip/date-firmware/authenticode safety filters, diagnostics privacy, i18n key parity, and SHA-256/semver update checks) plus a built-in `--self-test` mode.
+- **Tested:** 194 automated unit tests (covering BIOS encoding, fan curves, model-specific power limits, NVAPI/NVML/battery/Wi-Fi/WTS ABI layouts, dGPU `D0`/`D3cold` power state parsing, CPU Turbo/iGPU/shadow boost curves, metrics PNG rasterizer & CSV logging, Win-key lock & 1–3 key chord hooks, audio endpoint sorting, DDC/CI scaling, tray menu routing, CLI flags, HKCU registry export >4 KB & backup key allow-list parity, OEM service & download/nested-zip/date-firmware/authenticode safety filters, diagnostics privacy, i18n key parity, and SHA-256/semver update checks) plus a built-in `--self-test` mode.
 
 ## Why
 
@@ -71,7 +71,7 @@ HONOR and HUAWEI PC Manager wrap a handful of useful hardware switches in multip
 - **PC Manager Compatibility mode**: optionally keep HONOR/HUAWEI PC Manager running (preserving Honor Connect / Huawei Share) without duplicate Fn/OSD triggers.
 - **BIOS Lid Power On** (`GPLO`/`SPLO`), **Keep Awake** timer (30 min to 4 hours or indefinite, optional screen-on and Remote lid-closed mode), **Disable all background activity**, **Reset graphics driver (`Win+Ctrl+Shift+B`)**, and **Reboot to UEFI**.
 - **Custom Clipboard History Sidebar (`Ctrl+Alt+V`)**: Built-in slide-out Direct2D sidebar for both **text and images** (native DIB thumbnail decoding, deduplication, bounded 16 MB image cache, one-click restore, and Acrylic/Mica backdrop).
-- **Drivers**: check official HONOR/HUAWEI driver & BIOS catalogs with live download progress, automatic outer/nested `.zip` extraction (Zip-Slip checked), Authenticode signature & BIOS charger verification prompt before launching installers, and one-click driver backup / `.inf` restore via `pnputil`.
+- **Drivers**: on HONOR laptops, check official driver & BIOS catalogs with live download progress, automatic outer/nested `.zip` extraction (Zip-Slip checked), Authenticode signature & BIOS charger verification prompt before launching installers, and one-click driver backup / `.inf` restore via `pnputil`; on HUAWEI MateBook models, opens the official HUAWEI Support website.
 - **Settings & Maintenance**: export/import settings backup, one-click **Copy diagnostics** (no serial numbers), weekly GitHub release check (with `HTTP 403` rate-limit bypass) + **1-click SHA-256 verified update**, clickable header repository link, and clean uninstaller.
 
 ## Popups
@@ -92,17 +92,19 @@ Switch between the modern **WinUI** tray menu and the **Classic Win32** context 
 
 ## Install
 
-Requires Windows 10 or Windows 11 (x64) on an HONOR MagicBook or HUAWEI MateBook with the manufacturer's ACPI/WMI hotkey driver (`HnOsd` or `HwOsd`) installed.
+Requires **Windows 11 (x64)** and **Windows App Runtime 2.x** (`>= 2.6.4`; if missing, H-Super prompts to download it on startup) on an HONOR MagicBook or HUAWEI MateBook with the manufacturer's ACPI/WMI hotkey driver (`HnOsd` or `HwOsd`) installed.
+
+> **Why Windows 11 (x64)?** H-Super's UI framework (`windows-reactor 0.101.0`) statically imports `TryCreatePackageDependency` and `AddPackageDependency` from `api-ms-win-appmodel-runtime-l1-1-5.dll` (minimum Windows 11 Build 22000). Running on Windows 10 has not been verified and is expected to fail at process startup until `windows-reactor` supports downlevel bootstrap or self-contained bundling.
 
 1. Download **`HSuper.exe`** from [GitHub Releases](https://github.com/gregsuper/H-Super/releases/latest) and run it.
 2. Keep **Start with Windows** and **Apply recommended settings** enabled, click **Install**, and accept the UAC prompt.
 
 H-Super installs to `C:\Program Files\HSuper\HSuper.exe`, creates a Start Menu shortcut and elevated Task Scheduler entry (so it launches in the tray at sign-in without UAC prompts), and disables conflicting HONOR/HUAWEI PC Manager and OEM OSD services/tasks.
 
-> **Note on HONOR Connect / Huawei Share:** By default, installation disables PC Manager background services (`MBAMainService`, `HwPCCoreService`, `OSDServer`, etc.) for full control over hotkeys and OSD. If you want to keep Honor Connect, Huawei Share, or Multi-Screen Collaboration active, uncheck **Disable PC Manager and OEM OSD services** in the setup wizard — H-Super will leave OEM services untouched and automatically enable **Auto** compatibility mode. Uninstalling H-Super re-enables any OEM services disabled during installation.
+> **Note on HONOR Connect / Huawei Share:** By default, installation disables PC Manager background services (`MBAMainService`, `HwPCCoreService`, `OSDServer`, etc.), scheduled tasks, and OEM Run entries for full control over hotkeys and OSD (saving a snapshot of each before modifying). If you want to keep Honor Connect, Huawei Share, or Multi-Screen Collaboration active, uncheck **Disable PC Manager and OEM OSD services** in the setup wizard — H-Super will leave OEM services untouched and automatically enable **Auto** compatibility mode. Uninstalling H-Super restores captured OEM service startup states, scheduled tasks, and Run entries automatically.
 
 - **To update:** download a newer `HSuper.exe`, run it, and click **Update** — all settings are preserved.
-- **To uninstall:** open **H-Super -> Settings -> Uninstall** or Windows **Settings -> Apps -> H-Super**. You can optionally keep your settings or reset the charge limit to 100%; OEM services disabled during installation are re-enabled automatically.
+- To uninstall, open **H-Super → Settings → Uninstall** or **Windows Settings → Apps → H-Super**. Choose whether to keep preferences and reset the charge limit. Driver backups and logs stay on disk. If recovery fails, review the error and retry.
 
 For scripts and automation (exit code `0` on success):
 
@@ -119,7 +121,7 @@ For scripts and automation (exit code `0` on success):
 ## Privacy
 
 - **Zero telemetry, zero accounts, zero ads, zero silent self-updater.**
-- **Drivers page:** queries the manufacturer's official update catalog with your laptop model, BIOS/driver versions, Windows version, and display language — never your serial number or personal data.
+- **Drivers page:** on HONOR laptops, queries the official update catalog with your laptop model, BIOS/driver versions, Windows version, and display language — never your serial number or personal data. On HUAWEI laptops, opens the official HUAWEI Support website when clicked.
 - **Update check:** **Tell me about new versions** is enabled by default and queries `https://api.github.com/repos/gregsuper/H-Super/releases/latest` at most once per week, comparing the tag locally. You can turn it off anytime in **Settings**; it never downloads or executes anything automatically.
 - **Diagnostics:** **Settings -> Copy diagnostics** copies hardware/log details to your clipboard locally — nothing is ever sent over the network.
 - H-Super bundles no proprietary HONOR or HUAWEI binaries.
@@ -128,14 +130,14 @@ For scripts and automation (exit code `0` on success):
 
 | Model | Specs / BIOS | Verified Capabilities |
 | --- | --- | --- |
-| **HONOR MagicBook Pro 16** (`DRB-P`) | Core Ultra 9 285H + RTX 5070 Laptop GPU, BIOS `3.04` | Charge limit, Balanced / Performance / Hunter, GPU MUX, NVML & NVAPI, WMI keyboard backlight (`06_13`), 165 Hz display, OSD, Wi-Fi, Fn hotkeys |
+| **HONOR MagicBook Pro 16** (`DRB-P`) | Core Ultra 9 285H + RTX 5070 Laptop GPU, BIOS `3.04` | Charge limit, Balanced / Performance / Hunter, GPU MUX, NVML & NVAPI (Core/Mem OC, FPS cap, power mode), WMI keyboard backlight (`06_13`), 165 Hz display, OSD, Wi-Fi, Fn hotkeys. *(Firmware note: `DRB-P` BIOS `3.04` omits custom fan curves `02_19` and BIOS power limits `03_17`, so both show "Not supported by this laptop's BIOS.")* |
 | **HONOR MagicBook Pro 2020/2022** (`HBB-WX9`) | Core i5-10210U + MX350, BIOS `1.32` (Huawei PC Manager platform) | Charge limit, Balanced / Performance, Huawei OSD events (`0x289` Wi-Fi, `0x28C/0x28D` Win-lock, `0x293/0x294/0x296/0x2C2` USB-C, `0x2BC/0x2BD` camera, `0x2C0` Fn+R), HID PnP touchpad fallback, EC-only keyboard backlight auto-detected |
 
-Have another HONOR MagicBook or HUAWEI MateBook model? Compatibility reports and new WMI event codes are welcome via [Issues](https://github.com/gregsuper/H-Super/issues).
+Both physically verified models above are **HONOR** laptops (`HBB-WX9` runs the shared Huawei `HwOsd` / PC Manager ACPI layer). HUAWEI MateBook compatibility reports, new WMI event codes, and Windows 10 test results are welcome via [Issues](https://github.com/gregsuper/H-Super/issues).
 
 ## Build
 
-Requires Windows 10/11 (x64), stable Rust (`x86_64-pc-windows-msvc`), and Visual Studio C++ Build Tools.
+Requires Windows 11 (x64) with Windows App Runtime 2.x (`>= 2.6.4`) to run, stable Rust (`x86_64-pc-windows-msvc`), and Visual Studio C++ Build Tools.
 
 ```powershell
 cargo test

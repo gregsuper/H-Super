@@ -82,7 +82,12 @@ impl MainWindow {
             .corner_radius(CornerRadius::uniform(4.0))
             .vertical_alignment(VerticalAlignment::Center)
             .background(if rec {
-                Brush::Solid(Color { a: 255, r: 0x39, g: 0xD0, b: 0x8A })
+                Brush::Solid(Color {
+                    a: 255,
+                    r: 0x39,
+                    g: 0xD0,
+                    b: 0x8A,
+                })
             } else {
                 c.tertiary
             });
@@ -249,10 +254,7 @@ impl MainWindow {
             )
             .into();
 
-        out.push(grouped_card_with_dividers(
-            vec![top_bar, toolbar_row],
-            c,
-        ));
+        out.push(grouped_card_with_dividers(vec![top_bar, toolbar_row], c));
 
         // 2) Rolling Real-Time Sensor Tiles isolated per-card as Components for instant <1ms hover
         let buckets = &cw.buckets;
@@ -270,6 +272,7 @@ impl MainWindow {
             t("No data")
         };
         let is_wide = !self.metrics_compact;
+        let dgpu_sleeping = self.snap.sensors.dgpu_power_state == "sleeping";
 
         let build_tile = |id: &'static str,
                           glyph: &str,
@@ -309,9 +312,22 @@ impl MainWindow {
                 None => String::new(),
             };
 
-            let cur_val_str = win_stats
-                .map(|(_, _, cur, _)| fmt_num(cur))
-                .unwrap_or_else(|| "—".to_string());
+            let sleep_cols: Vec<bool> = if id == "gpu_temp" {
+                buckets
+                    .iter()
+                    .map(|slot| slot.as_ref().is_some_and(|s| s.dgpu_sleeping))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let sleeping_now = id == "gpu_temp" && dgpu_sleeping;
+            let cur_val_str = if sleeping_now {
+                t("Sleeping")
+            } else {
+                win_stats
+                    .map(|(_, _, cur, _)| fmt_num(cur))
+                    .unwrap_or_else(|| "—".to_string())
+            };
 
             component::<MetricTile>(
                 id,
@@ -322,10 +338,12 @@ impl MainWindow {
                     cur_val_str,
                     unit_label: unit_label.to_string(),
                     empty_label: empty_label.clone(),
+                    sleeping_now,
                     is_wide,
                     dark,
                     time_labels: time_labels.clone(),
                     vals: win_vals,
+                    sleep_cols,
                     y_min,
                     y_max,
                     y_ticks,
@@ -467,7 +485,6 @@ impl MainWindow {
                 || s.gpu_clock_mhz.is_some_and(|v| v > 0.0)
                 || s.gpu_load_pct.is_some_and(|v| v > 0.0)
         });
-        let dgpu_sleeping = self.snap.sensors.dgpu_power_state == "sleeping";
         let dgpu_active = self.snap.sensors.dgpu_power_state == "active"
             || self.snap.sensors.gpu_temp_c.is_some();
         if has_gpu_samples || dgpu_active {
@@ -480,7 +497,7 @@ impl MainWindow {
                 25.0,
                 false,
                 (0xFF, 0x78, 0x5A),
-                |s| s.gpu_temp_c,
+                |s| if s.dgpu_sleeping { None } else { s.gpu_temp_c },
             ));
             tiles.push(build_tile(
                 "gpu_load",
@@ -552,7 +569,9 @@ impl MainWindow {
                             GridLength::Star(2.0),
                             GridLength::Star(1.0),
                         ])
-                        .children((Border::new().grid_column(1).content(grouped_card(vec![rem])),))
+                        .children((Border::new()
+                            .grid_column(1)
+                            .content(grouped_card(vec![rem])),))
                         .into(),
                 );
             }
@@ -659,10 +678,12 @@ struct MetricTileInput {
     cur_val_str: String,
     unit_label: String,
     empty_label: String,
+    sleeping_now: bool,
     is_wide: bool,
     dark: bool,
     time_labels: Vec<String>,
     vals: Vec<Option<f32>>,
+    sleep_cols: Vec<bool>,
     y_min: f32,
     y_max: f32,
     y_ticks: [f32; 4],
@@ -680,7 +701,7 @@ enum MetricTileMsg {
     SlotOpened(usize),
 }
 
-type RasterKey = (u32, u32, bool, bool, u32, u32, Vec<Option<u32>>);
+type RasterKey = (u32, u32, bool, bool, u32, u32, Vec<Option<u32>>, Vec<bool>);
 
 #[derive(Default)]
 struct RasterPlotState {
@@ -702,10 +723,15 @@ struct MetricTile {
     hit_overlay_view: View,
 }
 
-fn sync_raster_plot(raster: &mut RasterPlotState, input: &MetricTileInput, plot_w: f64, scale: f64) {
+fn sync_raster_plot(
+    raster: &mut RasterPlotState,
+    input: &MetricTileInput,
+    plot_w: f64,
+    scale: f64,
+) {
     use crate::features::metrics::render_chart_png;
 
-    if !input.vals.iter().any(|v| v.is_some()) {
+    if !input.vals.iter().any(|v| v.is_some()) && !input.sleep_cols.iter().any(|&b| b) {
         raster.slots = [None, None];
         raster.active_slot = 0;
         raster.pending_slot = None;
@@ -725,6 +751,7 @@ fn sync_raster_plot(raster: &mut RasterPlotState, input: &MetricTileInput, plot_
         input.y_min.to_bits(),
         input.y_max.to_bits(),
         input.vals.iter().map(|v| v.map(f32::to_bits)).collect(),
+        input.sleep_cols.clone(),
     );
 
     if raster.last_key.as_ref() == Some(&key) {
@@ -737,6 +764,7 @@ fn sync_raster_plot(raster: &mut RasterPlotState, input: &MetricTileInput, plot_
         sc as f32,
         input.dark,
         &input.vals,
+        &input.sleep_cols,
         input.y_min,
         input.y_max,
         input.rgb,
@@ -825,7 +853,12 @@ impl Component for MetricTile {
 
         // Single transparent hit layer replaces 48 Border elements + 96 COM listeners per card.
         let hit_overlay_view: View = Border::new()
-            .background(Brush::Solid(Color { a: 1, r: 0, g: 0, b: 0 }))
+            .background(Brush::Solid(Color {
+                a: 1,
+                r: 0,
+                g: 0,
+                b: 0,
+            }))
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .vertical_alignment(VerticalAlignment::Stretch)
             .on_pointer_moved(move_cb)
@@ -876,7 +909,9 @@ impl Component for MetricTile {
             MetricTileMsg::PlotResized => {}
             MetricTileMsg::SlotOpened(slot) => {
                 let mut r = self.raster.borrow_mut();
-                if r.slots[slot].is_some() && (r.pending_slot == Some(slot) || r.active_slot != slot) {
+                if r.slots[slot].is_some()
+                    && (r.pending_slot == Some(slot) || r.active_slot != slot)
+                {
                     r.active_slot = slot;
                     r.pending_slot = None;
                 }
@@ -886,7 +921,7 @@ impl Component for MetricTile {
 
     fn view(&self, input: &Self::Input, _ctx: &mut ViewContext<Self>) -> View {
         use crate::features::metrics::{
-            hover_point_for_labels, val_to_y, CHART_BARS, CHART_PAD_Y,
+            hover_point_for_labels_with_sleep, val_to_y, CHART_BARS, CHART_PAD_Y,
         };
 
         let c = &input.ui_colors;
@@ -898,12 +933,34 @@ impl Component for MetricTile {
         let plot_sc = self.plot_scale.get();
         sync_raster_plot(&mut self.raster.borrow_mut(), input, plot_w, plot_sc);
 
+        enum HoverKind {
+            Value(usize, String, f32),
+            Sleeping(usize, String),
+        }
+
         let hovered_point = if is_scrolling_recently() {
             None
         } else {
             self.hover_col.and_then(|col| {
-                hover_point_for_labels(&input.time_labels, &input.vals, col)
-                    .map(|(hv, lbl)| (col, lbl, hv))
+                let is_sleep_col = input.vals.get(col).and_then(|v| *v).is_none()
+                    && input.sleep_cols.get(col).copied().unwrap_or(false);
+                if is_sleep_col {
+                    let lbl = input
+                        .time_labels
+                        .get(col)
+                        .cloned()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_default();
+                    Some(HoverKind::Sleeping(col, lbl))
+                } else {
+                    hover_point_for_labels_with_sleep(
+                        &input.time_labels,
+                        &input.vals,
+                        &input.sleep_cols,
+                        col,
+                    )
+                    .map(|(hv, lbl)| HoverKind::Value(col, lbl.to_string(), hv))
+                }
             })
         };
 
@@ -917,10 +974,24 @@ impl Component for MetricTile {
             }
         };
 
-        let (big_val, hover_ts) = if let Some((_, ts_lbl, hv)) = hovered_point {
-            (fmt_val(hv), Some(ts_lbl))
-        } else {
-            (input.cur_val_str.clone(), None)
+        let (big_val, show_unit, hover_ts, is_sleep_display) = match &hovered_point {
+            Some(HoverKind::Value(_, ts_lbl, hv)) => {
+                (fmt_val(*hv), true, Some(ts_lbl.clone()), false)
+            }
+            Some(HoverKind::Sleeping(_, ts_lbl)) => {
+                let ts_opt = if ts_lbl.is_empty() {
+                    None
+                } else {
+                    Some(ts_lbl.clone())
+                };
+                (t("Sleeping"), false, ts_opt, true)
+            }
+            None => (
+                input.cur_val_str.clone(),
+                !input.sleeping_now,
+                None,
+                input.sleeping_now,
+            ),
         };
 
         let title_row = Grid::new()
@@ -950,10 +1021,12 @@ impl Component for MetricTile {
 
         let big_tb = TextBlock::new()
             .text(big_val)
-            .font_size(25.0)
+            .font_size(if is_sleep_display { 21.0 } else { 25.0 })
             .font_weight(FontWeight::SEMI_BOLD)
-            .foreground(if hover_ts.is_some() {
+            .foreground(if hover_ts.is_some() && !is_sleep_display {
                 line_brush
+            } else if is_sleep_display {
+                c.secondary
             } else {
                 Brush::Theme(ThemeBrush::PrimaryText)
             })
@@ -962,7 +1035,11 @@ impl Component for MetricTile {
         let ts_badge = TextBlock::new()
             .text(hover_ts.map(|ts| format!("· {ts}")).unwrap_or_default())
             .font_size(12.0)
-            .foreground(line_brush)
+            .foreground(if is_sleep_display {
+                c.secondary
+            } else {
+                line_brush
+            })
             .margin(Thickness::new(4.0, 0.0, 0.0, 4.0))
             .vertical_alignment(VerticalAlignment::Bottom);
 
@@ -973,7 +1050,11 @@ impl Component for MetricTile {
             .children((
                 big_tb,
                 TextBlock::new()
-                    .text(input.unit_label.clone())
+                    .text(if show_unit {
+                        input.unit_label.clone()
+                    } else {
+                        String::new()
+                    })
                     .font_size(13.0)
                     .foreground(c.secondary)
                     .margin(Thickness::new(0.0, 0.0, 0.0, 4.0))
@@ -1068,9 +1149,37 @@ impl Component for MetricTile {
             let mut layers: Vec<View> = Vec::with_capacity(4);
             layers.push(raster_layer);
 
-            if let Some((hc, ts_txt, hv)) = hovered_point {
+            if let Some(hover) = hovered_point {
+                let (hc, y_px, dot_rgb, pill_text) = match hover {
+                    HoverKind::Value(hc, ts_txt, hv) => (
+                        hc,
+                        val_to_y(hv, input.y_min, input.y_max, chart_h),
+                        (r, g, b),
+                        format!("{ts_txt} · {} {}", fmt_val(hv), input.unit_label),
+                    ),
+                    HoverKind::Sleeping(hc, ts_txt) => {
+                        let sleep_lbl = t("Sleeping");
+                        let text = if ts_txt.is_empty() {
+                            sleep_lbl
+                        } else {
+                            format!("{ts_txt} · {sleep_lbl}")
+                        };
+                        (
+                            hc,
+                            (chart_h - CHART_PAD_Y - 1.5).max(CHART_PAD_Y + 4.0),
+                            (148u8, 163u8, 184u8),
+                            text,
+                        )
+                    }
+                };
+                let (dr, dg, db) = dot_rgb;
+                let dot_brush = Brush::Solid(Color {
+                    a: 255,
+                    r: dr,
+                    g: dg,
+                    b: db,
+                });
                 let x_px = ((hc as f64 + 0.5) / CHART_BARS as f64) * plot_w;
-                let y_px = val_to_y(hv, input.y_min, input.y_max, chart_h);
                 let guide_brush = Brush::Solid(Color {
                     a: if input.dark { 80 } else { 70 },
                     r: if input.dark { 255 } else { 0 },
@@ -1101,7 +1210,12 @@ impl Component for MetricTile {
                         Ellipse::new()
                             .width(halo_sz)
                             .height(halo_sz)
-                            .fill(Brush::Solid(Color { a: 72, r, g, b }))
+                            .fill(Brush::Solid(Color {
+                                a: 72,
+                                r: dr,
+                                g: dg,
+                                b: db,
+                            }))
                             .horizontal_alignment(HorizontalAlignment::Left)
                             .vertical_alignment(VerticalAlignment::Top)
                             .margin(Thickness::new(
@@ -1113,7 +1227,7 @@ impl Component for MetricTile {
                         Ellipse::new()
                             .width(core_sz)
                             .height(core_sz)
-                            .fill(line_brush)
+                            .fill(dot_brush)
                             .stroke(Brush::Theme(ThemeBrush::CardBackground))
                             .stroke_thickness(1.8)
                             .horizontal_alignment(HorizontalAlignment::Left)
@@ -1155,10 +1269,15 @@ impl Component for MetricTile {
                             b: if input.dark { 39 } else { 255 },
                         }))
                         .border_thickness(Thickness::uniform(1.0))
-                        .border_brush(Brush::Solid(Color { a: 120, r, g, b }))
+                        .border_brush(Brush::Solid(Color {
+                            a: 120,
+                            r: dr,
+                            g: dg,
+                            b: db,
+                        }))
                         .content(
                             TextBlock::new()
-                                .text(format!("{ts_txt} · {} {}", fmt_val(hv), input.unit_label))
+                                .text(pill_text)
                                 .font_size(11.0)
                                 .font_weight(FontWeight::SEMI_BOLD)
                                 .foreground(Brush::Theme(ThemeBrush::PrimaryText)),

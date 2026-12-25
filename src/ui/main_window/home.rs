@@ -40,11 +40,9 @@ impl MainWindow {
         }
         if s.power.plugged_in {
             if s.power.charging {
-                if let (Some(cur_pct), Some(bh), Some(w)) = (
-                    s.power.percent,
-                    &s.battery_health,
-                    s.battery_watts,
-                ) {
+                if let (Some(cur_pct), Some(bh), Some(w)) =
+                    (s.power.percent, &s.battery_health, s.battery_watts)
+                {
                     let target_pct = charge_target_percent(
                         s.charge.once,
                         s.charge.current.as_deref().or(s.charge.chosen.as_deref()),
@@ -57,7 +55,8 @@ impl MainWindow {
                             let hs = (total_mins / 60).to_string();
                             let ms = (total_mins % 60).to_string();
                             battery_line.push_str(" · ");
-                            battery_line.push_str(&tf("{0} h {1} min to {2}%", &[&hs, &ms, &target_s]));
+                            battery_line
+                                .push_str(&tf("{0} h {1} min to {2}%", &[&hs, &ms, &target_s]));
                         } else if total_mins > 0 {
                             let ms = total_mins.to_string();
                             battery_line.push_str(" · ");
@@ -320,7 +319,11 @@ impl MainWindow {
                 t("Top row keys"),
                 fn_val,
                 true,
-                ctx.message(MainMsg::FnMode(if fn_is_media { "Standard" } else { "Media" })),
+                ctx.message(MainMsg::FnMode(if fn_is_media {
+                    "Standard"
+                } else {
+                    "Media"
+                })),
             ),
             (
                 "\u{E8A7}",
@@ -336,7 +339,11 @@ impl MainWindow {
             tiles_data.push((
                 "\u{E767}",
                 t("Sound"),
-                if is_spatial { t("Spatial") } else { t("Stereo") },
+                if is_spatial {
+                    t("Spatial")
+                } else {
+                    t("Stereo")
+                },
                 true,
                 ctx.message(MainMsg::SetSpatialAudio(!is_spatial)),
             ));
@@ -373,7 +380,11 @@ impl MainWindow {
             .children(quick_items);
         let quick_grid: View = if let Some((glyph, title, val, switches, cb)) = trailing_odd {
             let centered_row = Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Star(2.0), GridLength::Star(1.0)])
+                .columns([
+                    GridLength::Star(1.0),
+                    GridLength::Star(2.0),
+                    GridLength::Star(1.0),
+                ])
                 .children((quick_tile(glyph, &title, &val, switches, 1, 0, c, cb),));
             StackPanel::new()
                 .spacing(10.0)

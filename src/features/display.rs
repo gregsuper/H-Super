@@ -45,8 +45,7 @@ pub fn read_state() -> DisplayState {
         _ => "Native",
     }
     .to_string();
-    let native_white =
-        registry::read_hkcu_flag(H_SUPER_KEY, "Display.NativeWhite").unwrap_or(true);
+    let native_white = registry::read_hkcu_flag(H_SUPER_KEY, "Display.NativeWhite").unwrap_or(true);
 
     DisplayState {
         info,
@@ -67,9 +66,17 @@ pub fn read_state() -> DisplayState {
 }
 
 pub fn set_refresh_rate(hz: u32) -> Result<(), String> {
-    registry::write_hkcu_flag(H_SUPER_KEY, "Display.AutoRate", Some(false))?;
-    registry::write_hkcu_dword(H_SUPER_KEY, "Display.RefreshRate", Some(hz))?;
-    win32::set_built_in_refresh_rate(hz)
+    super::app_profiles::change_refresh_choice(false, Some(hz), || {
+        win32::set_built_in_refresh_rate(hz)?;
+        registry::write_hkcu_flag(H_SUPER_KEY, "Display.AutoRate", Some(false))?;
+        registry::write_hkcu_dword(H_SUPER_KEY, "Display.RefreshRate", Some(hz))
+    })
+}
+
+/// Temporarily switches the built-in refresh rate (e.g. for an app profile)
+/// without overwriting `Display.AutoRate` or the user's saved `Display.RefreshRate`.
+pub fn apply_temporary_refresh_rate(hz: u32) -> Result<(), String> {
+    win32::set_temporary_refresh_rate(hz)
 }
 
 pub fn next_refresh_rate(available: &[u32], current: Option<u32>) -> Option<u32> {
@@ -97,11 +104,13 @@ pub fn cycle_refresh_rate() -> Result<u32, String> {
 }
 
 pub fn set_auto_rate(auto: bool) -> Result<(), String> {
-    registry::write_hkcu_flag(H_SUPER_KEY, "Display.AutoRate", Some(auto))?;
-    if auto {
-        apply_auto_rate_now(false);
-    }
-    Ok(())
+    super::app_profiles::change_refresh_choice(auto, None, || {
+        registry::write_hkcu_flag(H_SUPER_KEY, "Display.AutoRate", Some(auto))?;
+        if auto {
+            apply_auto_rate_now(false)?;
+        }
+        Ok(())
+    })
 }
 
 pub fn set_skip_auto_rate_fullscreen(skip: bool) -> Result<(), String> {
@@ -115,25 +124,33 @@ pub fn should_skip_auto_rate(skip_fullscreen: bool, is_fullscreen: bool) -> bool
 /// Applies the AC/battery target refresh rate when `Display.AutoRate` is enabled.
 /// When `respect_fullscreen` is true (power plug/unplug & resume events), skips switching
 /// if a fullscreen D3D game or presentation app is active so frames are not dropped.
-pub fn apply_auto_rate_now(respect_fullscreen: bool) {
-    if !registry::read_hkcu_flag(H_SUPER_KEY, "Display.AutoRate").unwrap_or(false) {
-        return;
+pub fn apply_auto_rate_now(respect_fullscreen: bool) -> Result<(), String> {
+    if registry::try_read_hkcu_dword(H_SUPER_KEY, "Display.AutoRate")?.unwrap_or(0) == 0 {
+        return Ok(());
     }
     if respect_fullscreen {
-        let skip_fs =
-            registry::read_hkcu_flag(H_SUPER_KEY, "Display.SkipAutoRateInFullscreen").unwrap_or(true);
+        let skip_fs = registry::read_hkcu_flag(H_SUPER_KEY, "Display.SkipAutoRateInFullscreen")
+            .unwrap_or(true);
         if should_skip_auto_rate(skip_fs, win32::is_fullscreen_app_active()) {
-            crate::maintenance::logger::info("Skipping auto refresh rate switch while fullscreen app is active");
-            return;
+            crate::maintenance::logger::info(
+                "Skipping auto refresh rate switch while fullscreen app is active",
+            );
+            return Ok(());
         }
     }
-    if let Some(info) = win32::get_built_in_display_info() {
-        let plugged = win32::get_power_state().plugged_in;
-        let wanted = if plugged { info.highest_hz } else { 60 };
-        if wanted > 0 {
-            let _ = win32::set_built_in_refresh_rate(wanted);
-        }
+    let info = win32::get_built_in_display_info().ok_or("Built-in display not found")?;
+    let wanted = if win32::get_power_state().plugged_in {
+        info.highest_hz
+    } else {
+        60
+    };
+    if wanted == 0 {
+        return Err("No refresh rate available for the built-in display".into());
     }
+    if info.current_hz == Some(wanted) {
+        return Ok(());
+    }
+    win32::set_built_in_refresh_rate(wanted)
 }
 
 pub fn color_mode_to_dword(mode: &str) -> u32 {
@@ -155,7 +172,11 @@ pub fn dword_to_color_mode(val: Option<u32>) -> &'static str {
 }
 
 pub fn set_color_mode(mode: &str) -> Result<(), String> {
-    registry::write_hkcu_dword(H_SUPER_KEY, "Display.ColorMode", Some(color_mode_to_dword(mode)))
+    registry::write_hkcu_dword(
+        H_SUPER_KEY,
+        "Display.ColorMode",
+        Some(color_mode_to_dword(mode)),
+    )
 }
 
 pub fn set_native_white(on: bool) -> Result<(), String> {
@@ -287,9 +308,9 @@ fn run_black_curtain_window() {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
         GetSystemMetrics, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowCursor,
         ShowWindow, TranslateMessage, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, WM_ACTIVATEAPP, WM_KEYDOWN,
-        WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WNDCLASSW,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, WM_ACTIVATEAPP, WM_KEYDOWN, WM_LBUTTONDOWN,
+        WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP,
     };
 
     unsafe extern "system" fn wnd_proc(
@@ -415,11 +436,8 @@ pub fn set_drr_enabled(enabled: bool) -> Result<(), String> {
     let mut path_count = 0u32;
     let mut mode_count = 0u32;
     unsafe {
-        let sz_rc = GetDisplayConfigBufferSizes(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut path_count,
-            &mut mode_count,
-        );
+        let sz_rc =
+            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count);
         if sz_rc.0 != 0 {
             return Err(format!("GetDisplayConfigBufferSizes failed: {}", sz_rc.0));
         }
@@ -450,13 +468,12 @@ pub fn set_drr_enabled(enabled: bool) -> Result<(), String> {
         let rc = SetDisplayConfig(
             Some(&paths[..path_count as usize]),
             Some(&modes[..mode_count as usize]),
-            SDC_APPLY
-                | SDC_USE_SUPPLIED_DISPLAY_CONFIG
-                | SDC_SAVE_TO_DATABASE
-                | SDC_ALLOW_CHANGES,
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES,
         );
         if rc != 0 {
-            return Err(format!("Windows DRR is not supported on this display/driver (code {rc})"));
+            return Err(format!(
+                "Windows DRR is not supported on this display/driver (code {rc})"
+            ));
         }
     }
     Ok(())
@@ -566,7 +583,11 @@ pub fn build_shadow_boost_ramp(level: &str) -> Vec<u16> {
     build_display_gamma_ramp(level, "off")
 }
 
-fn apply_gamma_locked(guard: &mut GammaState, next_shadow: &str, next_eye: &str) -> Result<(), String> {
+fn apply_gamma_locked(
+    guard: &mut GammaState,
+    next_shadow: &str,
+    next_eye: &str,
+) -> Result<(), String> {
     use windows::core::PCWSTR;
     use windows::Win32::Graphics::Gdi::{CreateDCW, DeleteDC};
 
@@ -683,7 +704,10 @@ pub fn apply_custom_icc_profile(path: &str) -> Result<String, String> {
     const CPST_PERCEPTUAL: i32 = 0;
 
     unsafe {
-        let dll_w: Vec<u16> = "mscms.dll".encode_utf16().chain(std::iter::once(0)).collect();
+        let dll_w: Vec<u16> = "mscms.dll"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         let hmod = LoadLibraryW(PCWSTR(dll_w.as_ptr()))
             .map_err(|e| format!("Failed to load mscms.dll: {e}"))?;
         let install: InstallFn = std::mem::transmute(
@@ -694,8 +718,11 @@ pub fn apply_custom_icc_profile(path: &str) -> Result<String, String> {
             GetProcAddress(hmod, windows::core::s!("WcsSetUsePerUserProfiles"))
                 .map(|p| std::mem::transmute(p));
         let assoc: AssocFn = std::mem::transmute(
-            GetProcAddress(hmod, windows::core::s!("WcsAssociateColorProfileWithDevice"))
-                .ok_or_else(|| "WcsAssociateColorProfileWithDevice missing".to_string())?,
+            GetProcAddress(
+                hmod,
+                windows::core::s!("WcsAssociateColorProfileWithDevice"),
+            )
+            .ok_or_else(|| "WcsAssociateColorProfileWithDevice missing".to_string())?,
         );
         let set_def: Option<SetDefFn> =
             GetProcAddress(hmod, windows::core::s!("WcsSetDefaultColorProfile"))
@@ -709,7 +736,12 @@ pub fn apply_custom_icc_profile(path: &str) -> Result<String, String> {
         if let Some(f) = use_per_user {
             let _ = f(dev_w.as_ptr(), CLASS_MONITOR, 1);
         }
-        if assoc(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, name_w.as_ptr(), dev_w.as_ptr()) == 0 {
+        if assoc(
+            WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER,
+            name_w.as_ptr(),
+            dev_w.as_ptr(),
+        ) == 0
+        {
             return Err("Could not associate color profile with built-in display".into());
         }
         if let Some(f) = set_def {
@@ -744,11 +776,15 @@ pub fn reset_custom_icc_profile() -> Result<(), String> {
     const WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER: u32 = 1;
 
     unsafe {
-        let dll_w: Vec<u16> = "mscms.dll".encode_utf16().chain(std::iter::once(0)).collect();
+        let dll_w: Vec<u16> = "mscms.dll"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         if let Ok(hmod) = LoadLibraryW(PCWSTR(dll_w.as_ptr())) {
-            if let Some(p) =
-                GetProcAddress(hmod, windows::core::s!("WcsDisassociateColorProfileFromDevice"))
-            {
+            if let Some(p) = GetProcAddress(
+                hmod,
+                windows::core::s!("WcsDisassociateColorProfileFromDevice"),
+            ) {
                 let disassoc: DisassocFn = std::mem::transmute(p);
                 let name_w: Vec<u16> = file_name.encode_utf16().chain(std::iter::once(0)).collect();
                 let dev_w: Vec<u16> = dev_name.encode_utf16().chain(std::iter::once(0)).collect();
@@ -784,7 +820,12 @@ mod tests {
 
     #[test]
     fn maps_color_modes_roundtrip() {
-        for (name, code) in [("Native", 0), ("sRGB", 1), ("DisplayP3", 2), ("AdobeRGB", 3)] {
+        for (name, code) in [
+            ("Native", 0),
+            ("sRGB", 1),
+            ("DisplayP3", 2),
+            ("AdobeRGB", 3),
+        ] {
             assert_eq!(color_mode_to_dword(name), code);
             assert_eq!(dword_to_color_mode(Some(code)), name);
         }

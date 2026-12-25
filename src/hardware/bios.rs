@@ -12,8 +12,13 @@ pub enum BiosError {
 impl std::fmt::Display for BiosError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotElevated => write!(f, "Administrator rights are needed to talk to the laptop BIOS."),
-            Self::Refused(code, cmd) => write!(f, "The BIOS refused command 0x{cmd:X} (code {code})."),
+            Self::NotElevated => write!(
+                f,
+                "Administrator rights are needed to talk to the laptop BIOS."
+            ),
+            Self::Refused(code, cmd) => {
+                write!(f, "The BIOS refused command 0x{cmd:X} (code {code}).")
+            }
             Self::Transport(msg) => write!(f, "{msg}"),
         }
     }
@@ -130,6 +135,9 @@ mod tests {
         assert!(BiosError::NotElevated.to_string().contains("Administrator"));
         let refused = BiosError::Refused(1, 0x1A02).to_string();
         assert!(refused.contains("0x1A02") && refused.contains("code 1"));
-        assert_eq!(BiosError::Transport("timeout".into()).to_string(), "timeout");
+        assert_eq!(
+            BiosError::Transport("timeout".into()).to_string(),
+            "timeout"
+        );
     }
 }

@@ -131,10 +131,10 @@ pub fn with_all_enabled<T>(f: impl FnOnce() -> T) -> T {
 pub fn run_elevated_copy(name: &str, value: &str, lang_arg: Option<&str>) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
+    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-    use windows::Win32::Foundation::CloseHandle;
 
     let exe = std::env::current_exe().map_err(|e| format!("Executable path unknown: {e}"))?;
     let mut args = format!("--set-{name} \"{value}\"");
@@ -143,9 +143,8 @@ pub fn run_elevated_copy(name: &str, value: &str, lang_arg: Option<&str>) -> Res
         args.push_str(lang);
     }
 
-    let to_wide = |s: &std::ffi::OsStr| -> Vec<u16> {
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    };
+    let to_wide =
+        |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
     let verb = to_wide(std::ffi::OsStr::new("runas"));
     let file = to_wide(exe.as_os_str());
     let params = to_wide(std::ffi::OsStr::new(&args));

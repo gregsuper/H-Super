@@ -1,6 +1,4 @@
-use crate::features::{
-    devices, display, keep_awake, keyboard_light, performance_mode, touchpad,
-};
+use crate::features::{devices, display, keep_awake, keyboard_light, performance_mode, touchpad};
 use crate::i18n::{t, tf};
 use crate::maintenance::autostart;
 use crate::native::{registry, win32};
@@ -16,10 +14,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics,
-    LoadImageW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenuEx,
-    HICON, HMENU, IMAGE_ICON, LR_LOADFROMFILE, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CONTEXTMENU,
-    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_USER,
+    LoadImageW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenuEx, HICON,
+    HMENU, IMAGE_ICON, LR_LOADFROMFILE, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, SM_CXSMICON,
+    SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CONTEXTMENU, WM_LBUTTONUP,
+    WM_NULL, WM_RBUTTONUP, WM_USER,
 };
 use windows_reactor::{Callback, Key, Menu, MenuItem};
 
@@ -168,15 +166,18 @@ pub fn collect_entries() -> Vec<TrayEntry> {
     let ka = keep_awake::snapshot();
     let chg_cur = registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Current")
         .or_else(|| registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen"));
-    let chg_once =
-        registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false);
+    let chg_once = registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false);
     let kb_cur = registry::read_hkcu_string(registry::H_SUPER_KEY, "Light.Current");
     let kb_idle = keyboard_light::get_idle_timeout();
     let fn_cur = registry::read_hkcu_string(registry::H_SUPER_KEY, "Keys.FnMode");
     let perf_cur = performance_mode::current_stored_state();
     let win_perf = win32::get_power_overlay_mode();
     let disp_state = display::read_state();
-    let highest_hz = disp_state.info.as_ref().map(|i| i.highest_hz).unwrap_or(120);
+    let highest_hz = disp_state
+        .info
+        .as_ref()
+        .map(|i| i.highest_hz)
+        .unwrap_or(120);
     let cur_hz = disp_state.info.as_ref().and_then(|i| i.current_hz);
 
     let item = |key: &str, label: String, checked: bool| TrayEntry::Item {
@@ -200,7 +201,11 @@ pub fn collect_entries() -> Vec<TrayEntry> {
     if is_item_visible("performance") {
         let mut perf_items = vec![
             item("perf_smart", t("Balanced§honor"), perf_cur == "Smart"),
-            item("perf_perf", t("Performance§honor"), perf_cur == "Performance"),
+            item(
+                "perf_perf",
+                t("Performance§honor"),
+                perf_cur == "Performance",
+            ),
         ];
         if performance_mode::is_hunter_supported() {
             perf_items.push(item("perf_hunter", t("Hunter"), perf_cur == "Hunter"));
@@ -240,7 +245,11 @@ pub fn collect_entries() -> Vec<TrayEntry> {
                 label: t("CPU Turbo Boost"),
                 items: vec![
                     item("turbo_full", t("Full"), turbo_cur == "full"),
-                    item("turbo_gaming", t("Gaming (≤ 3.6 GHz)"), turbo_cur == "gaming"),
+                    item(
+                        "turbo_gaming",
+                        t("Gaming (≤ 3.6 GHz)"),
+                        turbo_cur == "gaming",
+                    ),
                     item("turbo_eff", t("Efficient"), turbo_cur == "efficient"),
                     item("turbo_off", t("Off"), turbo_cur == "off"),
                 ],
@@ -257,7 +266,11 @@ pub fn collect_entries() -> Vec<TrayEntry> {
                 key: "sub_chg",
                 label: t("Charge limit"),
                 items: vec![
-                    item("chg_home", t("Home · 40–70%"), chg_cur.as_deref() == Some("Home")),
+                    item(
+                        "chg_home",
+                        t("Home · 40–70%"),
+                        chg_cur.as_deref() == Some("Home"),
+                    ),
                     item(
                         "chg_office",
                         t("Office · 70–90%"),
@@ -359,15 +372,31 @@ pub fn collect_entries() -> Vec<TrayEntry> {
         ));
         if disp_state.color_supported {
             disp_items.push(TrayEntry::Separator("sep_disp_col"));
-            disp_items.push(item("col_native", t("Native"), disp_state.color_mode == "Native"));
-            disp_items.push(item("col_srgb", "sRGB".into(), disp_state.color_mode == "sRGB"));
-            disp_items.push(item("col_p3", "P3".into(), disp_state.color_mode == "DisplayP3"));
+            disp_items.push(item(
+                "col_native",
+                t("Native"),
+                disp_state.color_mode == "Native",
+            ));
+            disp_items.push(item(
+                "col_srgb",
+                "sRGB".into(),
+                disp_state.color_mode == "sRGB",
+            ));
+            disp_items.push(item(
+                "col_p3",
+                "P3".into(),
+                disp_state.color_mode == "DisplayP3",
+            ));
             disp_items.push(item(
                 "col_adobe",
                 "Adobe RGB".into(),
                 disp_state.color_mode == "AdobeRGB",
             ));
-            disp_items.push(item("col_white", t("Keep native white"), disp_state.native_white));
+            disp_items.push(item(
+                "col_white",
+                t("Keep native white"),
+                disp_state.native_white,
+            ));
         }
 
         push_placed(
@@ -391,7 +420,11 @@ pub fn collect_entries() -> Vec<TrayEntry> {
                 items: vec![
                     item("shadow_off", t("Off"), disp_state.shadow_boost == "off"),
                     item("shadow_soft", t("Soft"), disp_state.shadow_boost == "soft"),
-                    item("shadow_strong", t("Strong"), disp_state.shadow_boost == "strong"),
+                    item(
+                        "shadow_strong",
+                        t("Strong"),
+                        disp_state.shadow_boost == "strong",
+                    ),
                 ],
             },
             &mut device_group,
@@ -402,7 +435,11 @@ pub fn collect_entries() -> Vec<TrayEntry> {
     if is_item_visible("black_curtain") {
         push_placed(
             "black_curtain",
-            item("disp_curtain", t("Black curtain"), disp_state.black_curtain_active),
+            item(
+                "disp_curtain",
+                t("Black curtain"),
+                disp_state.black_curtain_active,
+            ),
             &mut device_group,
             &mut more_items,
         );
@@ -413,7 +450,11 @@ pub fn collect_entries() -> Vec<TrayEntry> {
     {
         push_placed(
             "external_only",
-            item("disp_ext", t("External display only"), disp_state.external_only),
+            item(
+                "disp_ext",
+                t("External display only"),
+                disp_state.external_only,
+            ),
             &mut device_group,
             &mut more_items,
         );
@@ -425,10 +466,18 @@ pub fn collect_entries() -> Vec<TrayEntry> {
         let mut kb_items = vec![
             item("kb_off", t("Off"), kb_cur.as_deref() == Some("Off")),
             item("kb_dim", t("Dim"), kb_cur.as_deref() == Some("Dim")),
-            item("kb_bright", t("Bright"), kb_cur.as_deref() == Some("Bright")),
+            item(
+                "kb_bright",
+                t("Bright"),
+                kb_cur.as_deref() == Some("Bright"),
+            ),
         ];
         if kb_auto_supported {
-            kb_items.push(item("kb_auto", t("Auto"), kb_cur.as_deref() == Some("Auto")));
+            kb_items.push(item(
+                "kb_auto",
+                t("Auto"),
+                kb_cur.as_deref() == Some("Auto"),
+            ));
         }
         kb_items.extend([
             TrayEntry::Separator("sep_kb_idle"),
@@ -641,12 +690,16 @@ fn convert_reactor_entries(entries: Vec<TrayEntry>) -> Vec<MenuItem> {
     entries
         .into_iter()
         .map(|e| match e {
-            TrayEntry::Item { key, label, checked } => {
-                MenuItem::item(key, mark_reactor(checked, label))
-            }
-            TrayEntry::Submenu { key, label, items } => {
-                MenuItem::submenu(key, mark_reactor(false, label), convert_reactor_entries(items))
-            }
+            TrayEntry::Item {
+                key,
+                label,
+                checked,
+            } => MenuItem::item(key, mark_reactor(checked, label)),
+            TrayEntry::Submenu { key, label, items } => MenuItem::submenu(
+                key,
+                mark_reactor(false, label),
+                convert_reactor_entries(items),
+            ),
             TrayEntry::Separator(key) => MenuItem::separator(key),
         })
         .collect()
@@ -726,7 +779,11 @@ fn ensure_hicon(path: &Path) -> HICON {
     if *guard != 0 {
         return HICON(*guard as *mut _);
     }
-    let wpath: Vec<u16> = path.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+    let wpath: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     let h = unsafe {
         LoadImageW(
             None,
@@ -786,7 +843,11 @@ fn append_win32_entries(menu: HMENU, entries: &[TrayEntry], keys: &mut Vec<Strin
             TrayEntry::Separator(_) => unsafe {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             },
-            TrayEntry::Item { key, label, checked } => {
+            TrayEntry::Item {
+                key,
+                label,
+                checked,
+            } => {
                 keys.push(key.clone());
                 let id = keys.len(); // 1-based command ID
                 let wlabel: Vec<u16> = label.encode_utf16().chain(Some(0)).collect();
@@ -846,7 +907,12 @@ pub fn handle_tray_callback(hwnd: HWND, lparam: LPARAM) -> NativeTrayEvent {
             hwnd,
             None,
         );
-        let _ = PostMessageW(hwnd, WM_NULL, windows::Win32::Foundation::WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(
+            hwnd,
+            WM_NULL,
+            windows::Win32::Foundation::WPARAM(0),
+            LPARAM(0),
+        );
         let _ = DestroyMenu(hmenu);
         if cmd.0 > 0 {
             if let Some(key) = keys.get((cmd.0 as usize).saturating_sub(1)) {
@@ -893,15 +959,30 @@ mod tests {
         );
 
         // Secondary tools default to More, primary items default to Main
-        assert_eq!(item_placement_in("cpu_turbo", &[], &[]), TrayPlacement::More);
-        assert_eq!(item_placement_in("shadow_boost", &[], &[]), TrayPlacement::More);
+        assert_eq!(
+            item_placement_in("cpu_turbo", &[], &[]),
+            TrayPlacement::More
+        );
+        assert_eq!(
+            item_placement_in("shadow_boost", &[], &[]),
+            TrayPlacement::More
+        );
         assert_eq!(item_placement_in("startup", &[], &[]), TrayPlacement::Main);
 
         // Hidden takes precedence over More
         let hidden = vec!["cpu_turbo".into(), "startup".into()];
         let more = vec!["cpu_turbo".into(), "wifi".into()];
-        assert_eq!(item_placement_in("cpu_turbo", &hidden, &more), TrayPlacement::Hidden);
-        assert_eq!(item_placement_in("startup", &hidden, &more), TrayPlacement::Hidden);
-        assert_eq!(item_placement_in("wifi", &hidden, &more), TrayPlacement::More);
+        assert_eq!(
+            item_placement_in("cpu_turbo", &hidden, &more),
+            TrayPlacement::Hidden
+        );
+        assert_eq!(
+            item_placement_in("startup", &hidden, &more),
+            TrayPlacement::Hidden
+        );
+        assert_eq!(
+            item_placement_in("wifi", &hidden, &more),
+            TrayPlacement::More
+        );
     }
 }

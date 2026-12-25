@@ -11,14 +11,14 @@ const PRESS_CAMERA: u32 = 0x288;
 const PRESS_WIFI: u32 = 0x289; // 649 (F9ID in Huawei OSD_Daemon)
 const PRESS_F10: u32 = 0x28A;
 const PRESS_F11: u32 = 0x28B;
-const WIN_KEY_ON: u32 = 0x28C;  // 652 (F3ID_EN / IDS_OSD_WIN_KEY_ON)
+const WIN_KEY_ON: u32 = 0x28C; // 652 (F3ID_EN / IDS_OSD_WIN_KEY_ON)
 const WIN_KEY_OFF: u32 = 0x28D; // 653 (F3ID_NO / IDS_OSD_WIN_KEY_OFF)
 const PRESS_SNIP: u32 = 0x28E;
 
-const PD_ERROR: u32 = 0x293;            // 659 (wrong USB-C port for charging)
-const VIDEO_OUT_ERROR: u32 = 0x294;     // 660 (USB-C port without video output)
-const UNSTANDARD_CHARGER: u32 = 0x296;  // 662 (low-wattage / non-standard charger)
-const PD_ERROR_TBT: u32 = 0x2C2;        // 706 (Thunderbolt PD port error)
+const PD_ERROR: u32 = 0x293; // 659 (wrong USB-C port for charging)
+const VIDEO_OUT_ERROR: u32 = 0x294; // 660 (USB-C port without video output)
+const UNSTANDARD_CHARGER: u32 = 0x296; // 662 (low-wattage / non-standard charger)
+const PD_ERROR_TBT: u32 = 0x2C2; // 706 (Thunderbolt PD port error)
 
 const TOUCHPAD_ON: u32 = 0x283;
 const TOUCHPAD_OFF: u32 = 0x2A3;
@@ -30,16 +30,16 @@ const LIGHT_AUTO: u32 = 0x2B4;
 
 const CAMERA_REMOVED: u32 = 0x2E0;
 const CAMERA_ATTACHED: u32 = 0x2E1;
-const HUAWEI_CAMERA_ON: u32 = 0x2BC;  // 700 (CAMERA_ID_ON in Huawei OSD_Daemon)
+const HUAWEI_CAMERA_ON: u32 = 0x2BC; // 700 (CAMERA_ID_ON in Huawei OSD_Daemon)
 const HUAWEI_CAMERA_OFF: u32 = 0x2BD; // 701 (CAMERA_ID_OFF in Huawei OSD_Daemon)
 
 const PERF_OFF: u32 = 0x2A0;
 const PERF_ON: u32 = 0x2A1;
 const PERF_SWITCH_UNSTANDARD: u32 = 0x2A5; // 677 (PERF_ID_SWITCH_UNSTANDRAD)
-const PERF_SWITCH_FAILED: u32 = 0x2A6;     // 678 (PERF_ID_SWITCH_FALED)
+const PERF_SWITCH_FAILED: u32 = 0x2A6; // 678 (PERF_ID_SWITCH_FALED)
 const PERF_HUNTER: u32 = 0x2A8;
 
-const REFRESH_TOGGLE: u32 = 0x2A7;        // 679 (REFRESH_RATE in HONOR OSD_Daemon)
+const REFRESH_TOGGLE: u32 = 0x2A7; // 679 (REFRESH_RATE in HONOR OSD_Daemon)
 const HUAWEI_REFRESH_TOGGLE: u32 = 0x2C0; // 704 (REFR_ID_RATE_CHANGE in Huawei OSD_Daemon)
 
 static DEBOUNCE: OnceLock<Mutex<std::collections::HashMap<u32, Instant>>> = OnceLock::new();
@@ -51,8 +51,8 @@ static OPEN_MAIN: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 pub fn is_legacy_f11_f12_model(product_name: &str) -> bool {
     let up = product_name.trim().to_ascii_uppercase();
     const PREFIXES: &[&str] = &[
-        "HBB-", "KPL-", "MACH-", "NBL-", "BOH-", "BOD-", "BBR-", "HLY-", "HLYL-",
-        "LYL-", "HYM-", "MRC-", "WT-W", "WRT-", "WRTB-", "KLVC-", "KLVL-",
+        "HBB-", "KPL-", "MACH-", "NBL-", "BOH-", "BOD-", "BBR-", "HLY-", "HLYL-", "LYL-", "HYM-",
+        "MRC-", "WT-W", "WRT-", "WRTB-", "KLVC-", "KLVL-",
     ];
     PREFIXES.iter().any(|p| up.starts_with(p))
 }
@@ -63,11 +63,9 @@ pub fn f11_f12_supported() -> bool {
     if registry::read_hkcu_flag(H_SUPER_KEY, "Keys.F11F12Seen").unwrap_or(false) {
         return true;
     }
-    let product = registry::read_hklm_string(
-        r"HARDWARE\DESCRIPTION\System\BIOS",
-        "SystemProductName",
-    )
-    .unwrap_or_default();
+    let product =
+        registry::read_hklm_string(r"HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName")
+            .unwrap_or_default();
     !is_legacy_f11_f12_model(&product)
 }
 
@@ -98,13 +96,7 @@ fn show_perf_osd(mode: &str) {
         _ => (PopupIcon::PowerBalanced, t("Balanced§honor")),
     };
     // Fixed width 300 DIP so all 3 power modes look identical in size
-    osd_window::post_popup_sized(
-        icon,
-        t("Power mode"),
-        Some(label),
-        None,
-        Some(300.0),
-    );
+    osd_window::post_popup_sized(icon, t("Power mode"), Some(label), None, Some(300.0));
 }
 
 fn show_perf_fail_osd() {
@@ -190,6 +182,7 @@ where
             LIGHT_OFF if should_handle(LIGHT_OFF, 150) => {
                 let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some("Off"));
                 let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
+                crate::features::schedule::mark_manual_override();
                 osd_window::post_popup(
                     PopupIcon::KeyboardLightOff,
                     t("Keyboard light"),
@@ -201,6 +194,7 @@ where
             LIGHT_DIM if should_handle(LIGHT_DIM, 150) => {
                 let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some("Dim"));
                 let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
+                crate::features::schedule::mark_manual_override();
                 osd_window::post_popup(
                     PopupIcon::KeyboardLight,
                     t("Keyboard light"),
@@ -210,9 +204,9 @@ where
                 cb();
             }
             LIGHT_BRIGHT if should_handle(LIGHT_BRIGHT, 150) => {
-                let _ =
-                    registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some("Bright"));
+                let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some("Bright"));
                 let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
+                crate::features::schedule::mark_manual_override();
                 osd_window::post_popup(
                     PopupIcon::KeyboardLight,
                     t("Keyboard light"),
@@ -224,6 +218,7 @@ where
             LIGHT_AUTO if should_handle(LIGHT_AUTO, 150) => {
                 let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some("Auto"));
                 let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
+                crate::features::schedule::mark_manual_override();
                 osd_window::post_popup(
                     PopupIcon::KeyboardLight,
                     t("Keyboard light"),
@@ -275,7 +270,9 @@ where
                 show_perf_osd("Hunter");
                 cb();
             }
-            PERF_SWITCH_FAILED | PERF_SWITCH_UNSTANDARD if should_handle(PERF_SWITCH_FAILED, 250) => {
+            PERF_SWITCH_FAILED | PERF_SWITCH_UNSTANDARD
+                if should_handle(PERF_SWITCH_FAILED, 250) =>
+            {
                 let _ = performance_mode::sync_from_bios();
                 show_perf_fail_osd();
                 cb();
@@ -476,11 +473,26 @@ mod tests {
 
     #[test]
     fn resolves_hotkey_action_targets_and_rejects_blank_custom() {
-        assert_eq!(resolve_action_target("calculator", None), Some("calculator:"));
-        assert_eq!(resolve_action_target("TaskManager", None), Some("taskmgr.exe"));
-        assert_eq!(resolve_action_target("snipping", None), Some("ms-screenclip:"));
-        assert_eq!(resolve_action_target("settings", None), Some("ms-settings:"));
-        assert_eq!(resolve_action_target("explorer", None), Some("explorer.exe"));
+        assert_eq!(
+            resolve_action_target("calculator", None),
+            Some("calculator:")
+        );
+        assert_eq!(
+            resolve_action_target("TaskManager", None),
+            Some("taskmgr.exe")
+        );
+        assert_eq!(
+            resolve_action_target("snipping", None),
+            Some("ms-screenclip:")
+        );
+        assert_eq!(
+            resolve_action_target("settings", None),
+            Some("ms-settings:")
+        );
+        assert_eq!(
+            resolve_action_target("explorer", None),
+            Some("explorer.exe")
+        );
         assert_eq!(
             resolve_action_target("custom", Some("  notepad.exe  ")),
             Some("notepad.exe")
@@ -523,7 +535,11 @@ mod tests {
             HUAWEI_REFRESH_TOGGLE,
         ];
         let unique: std::collections::HashSet<u32> = codes.iter().copied().collect();
-        assert_eq!(unique.len(), codes.len(), "Duplicate WMI event code detected");
+        assert_eq!(
+            unique.len(),
+            codes.len(),
+            "Duplicate WMI event code detected"
+        );
         assert_eq!(PRESS_WIFI, 0x289);
         assert_eq!(PERF_SWITCH_FAILED, 0x2A6);
         assert_eq!(HUAWEI_REFRESH_TOGGLE, 0x2C0);

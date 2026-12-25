@@ -37,13 +37,19 @@ fn read_cpu_name() -> String {
 
 fn bytes_to_vram_gb(bytes: u64) -> Option<u32> {
     if bytes > 0 {
-        Some(((bytes as f64) / (1024.0 * 1024.0 * 1024.0)).round().max(1.0) as u32)
+        Some(
+            ((bytes as f64) / (1024.0 * 1024.0 * 1024.0))
+                .round()
+                .max(1.0) as u32,
+        )
     } else {
         None
     }
 }
 
-fn select_best_gpu<'a>(candidates: impl IntoIterator<Item = (&'a str, u64)>) -> (String, Option<u32>, bool) {
+fn select_best_gpu<'a>(
+    candidates: impl IntoIterator<Item = (&'a str, u64)>,
+) -> (String, Option<u32>, bool) {
     let mut best_name: Option<String> = None;
     let mut best_vram: u64 = 0;
     let mut has_discrete = false;
@@ -86,8 +92,9 @@ fn read_gpu_and_vram() -> (String, Option<u32>, bool) {
         let Some(desc) = registry::read_hklm_string(&adapter_key, "DriverDesc") else {
             continue;
         };
-        let qw = registry::read_hklm_qword_or_bytes(&adapter_key, "HardwareInformation.qwMemorySize")
-            .unwrap_or(0);
+        let qw =
+            registry::read_hklm_qword_or_bytes(&adapter_key, "HardwareInformation.qwMemorySize")
+                .unwrap_or(0);
         items.push((desc, qw));
     }
     select_best_gpu(items.iter().map(|(d, q)| (d.as_str(), *q)))
@@ -103,10 +110,7 @@ fn format_laptop_identity(
     let product = product.map(str::trim).filter(|s| !s.is_empty());
     let version = version.map(str::trim).filter(|s| !s.is_empty());
 
-    let name = family
-        .or(product)
-        .unwrap_or(fallback_name)
-        .to_string();
+    let name = family.or(product).unwrap_or(fallback_name).to_string();
     let mut parts = Vec::new();
     if let Some(p) = product {
         parts.push(p.to_string());
