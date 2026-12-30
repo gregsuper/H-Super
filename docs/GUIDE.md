@@ -44,7 +44,7 @@
 - **Clipboard (`Ctrl+Alt+V`)**:
   - Custom native Direct2D slide-out sidebar storing both **text and images** (decodes DIB bitmaps into crisp thumbnails with automatic deduplication, bounded memory cache, and one-click restore).
 - **Drivers**: On HONOR laptops, check official driver & BIOS updates with live download progress, automatic nested `.zip` unpacking, and an explicit confirmation card (digital signature status, BIOS charger warning, or `.inf` count) before launching an installer or installing `.inf` packages via `pnputil`; also supports full driver backup and restore. On HUAWEI MateBook models, opens the official HUAWEI Support website.
-  - **Updates available** counts packages with a newer catalog version. **Check versions manually** lists packages whose installed version could not be verified. Check the device and version before using **Get**.
+  - **Updates available** counts only confirmed newer versions. **Check versions manually** includes missing or conflicting device matches and packages labeled by date instead of version. A fingerprint driver version and a package date are not directly comparable.
   - Expand **Already installed** to compare local versions with HONOR's catalog. Equal and newer installed versions have no download button. The check uses the local Windows driver inventory and connected device extensions.
 - **Settings**:
   - **Appearance**: Theme (**System** / **Light** / **Dark**) and window backdrop (**Mica** / **Acrylic** / **None**), applied across the app, clipboard sidebar, and OSD popups.
