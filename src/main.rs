@@ -168,8 +168,8 @@ fn main() {
         CliAction::Set { name, value } => match privileged::run_local(&name, &value) {
             Ok(()) => std::process::exit(0),
             Err(err) => {
-                eprintln!("Error: {err}");
-                std::process::exit(1);
+                eprintln!("Error: {}", err.message());
+                std::process::exit(err.exit_code());
             }
         },
         CliAction::SelfTest => std::process::exit(maintenance::self_test::run()),

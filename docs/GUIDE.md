@@ -50,6 +50,7 @@
   - **Appearance**: Theme (**System** / **Light** / **Dark**) and window backdrop (**Mica** / **Acrylic** / **None**), applied across the app, clipboard sidebar, and OSD popups.
   - **Tray menu**: Choose between **Modern (WinUI)** and **Classic (Win32)** menu styles, and place each module into **Main menu**, **More menu**, or **Hide from menu**.
   - **Compatibility, System & Maintenance**: PC Manager compatibility mode, Wi-Fi / Camera / Mic / Touchscreen toggles, **Disable all background activity**, **Reset graphics driver**, **Reboot to UEFI**, `EN` / `RU` / `ZH` language, Settings export/import (`.txt`), Copy diagnostics, Weekly GitHub update check + 1-click SHA-256 updater, and Uninstall.
+  - **QiAnXin services**: Startup settings and current activity are shown separately. A service can still be running after its startup setting changes. If restoration cannot be confirmed, H-Super keeps the original settings so you can retry.
 
 ## Popups
 

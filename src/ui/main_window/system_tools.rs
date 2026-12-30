@@ -388,7 +388,6 @@ impl MainWindow {
                 self.run_priv_async("oem-services", if on { "true" } else { "false" }, ctx);
             }
             MainMsg::ToggleQaxServices(on) => {
-                self.snap.qax_services_running = on;
                 self.run_priv_async("qianxin-services", if on { "true" } else { "false" }, ctx);
             }
             MainMsg::BackupSettings => {
@@ -1520,15 +1519,44 @@ impl MainWindow {
             ),
         ];
         if s.qax_services_installed {
-            compat_rows.push(toggle_row(
-                None,
-                &t("QiAnXin antivirus services (QAXDefender)"),
-                Some(&t("Managed separately from PC Manager so you can stop or restore OEM antivirus services on their own.")),
-                s.qax_services_running,
-                true,
-                c,
-                ctx.callback(MainMsg::ToggleQaxServices),
-            ));
+            let status = crate::maintenance::installer::qax::configuration();
+            let title = t("QiAnXin antivirus services (QAXDefender)");
+            let detail = format!(
+                "{} · {}",
+                t(status.startup_label()),
+                if s.qax_services_running {
+                    t("One or more services running")
+                } else {
+                    t("No running service confirmed")
+                }
+            );
+            compat_rows.push(match (status.enabled(), status.needs_restore) {
+                (Some(true), Some(false)) | (Some(false), Some(true)) => toggle_row(
+                    None,
+                    &title,
+                    Some(&detail),
+                    status.enabled() == Some(true),
+                    true,
+                    c,
+                    ctx.callback(MainMsg::ToggleQaxServices),
+                ),
+                (_, Some(true)) => button_row(
+                    &title,
+                    Some(&detail),
+                    &t("Restore"),
+                    true,
+                    c,
+                    ctx.message(MainMsg::ToggleQaxServices(true)),
+                ),
+                (_, None) => info_row(
+                    None,
+                    &title,
+                    Some(&detail),
+                    Some(&t("Recovery settings unavailable")),
+                    c,
+                ),
+                _ => info_row(None, &title, Some(&detail), None, c),
+            });
         }
         out.push(section_title(&t("PC Manager compatibility")));
         out.push(grouped_card_with_dividers(compat_rows, c));
