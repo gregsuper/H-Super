@@ -16,6 +16,9 @@ use windows::Win32::System::Power::{
 const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
 const PERFBOOSTMODE: GUID = GUID::from_u128(0xbe337238_0d82_4146_a960_4f3749d470c7);
 const PROCFREQMAX: GUID = GUID::from_u128(0x75b0ae3f_bce0_45a7_8c89_c9611c25e100);
+const PROCFREQMAX1: GUID = GUID::from_u128(0x75b0ae3f_bce0_45a7_8c89_c9611c25e101);
+const PROCFREQMAX2: GUID = GUID::from_u128(0x75b0ae3f_bce0_45a7_8c89_c9611c25e102);
+const ERROR_FILE_NOT_FOUND: u32 = 2;
 
 const SUB_SLEEP: GUID = GUID::from_u128(0x238c9fa8_0aad_41ed_83f4_97be242c8f20);
 const HIBERNATEIDLE: GUID = GUID::from_u128(0x9d7815a6_7ee4_497e_8888_515a05f02364);
@@ -94,27 +97,134 @@ fn read_power_value(subgroup: &GUID, setting: &GUID, dc: bool) -> Option<u32> {
     read_scheme_value(&active_scheme()?, subgroup, setting, dc)
 }
 
-fn read_scheme_value(scheme: &GUID, subgroup: &GUID, setting: &GUID, dc: bool) -> Option<u32> {
+fn read_scheme_value_code(
+    scheme: &GUID,
+    subgroup: &GUID,
+    setting: &GUID,
+    dc: bool,
+) -> Result<u32, u32> {
     unsafe {
         let mut val = 0u32;
-        let ok = if dc {
-            PowerReadDCValueIndex(None, Some(scheme), Some(subgroup), Some(setting), &mut val) == 0
+        let code = if dc {
+            PowerReadDCValueIndex(None, Some(scheme), Some(subgroup), Some(setting), &mut val)
         } else {
             PowerReadACValueIndex(None, Some(scheme), Some(subgroup), Some(setting), &mut val).0
-                == 0
         };
-        ok.then_some(val)
+        if code == 0 {
+            Ok(val)
+        } else {
+            Err(code)
+        }
     }
+}
+
+fn read_scheme_value(scheme: &GUID, subgroup: &GUID, setting: &GUID, dc: bool) -> Option<u32> {
+    read_scheme_value_code(scheme, subgroup, setting, dc).ok()
+}
+
+fn effective_freq_cap(class0: u32, extra_classes: &[Option<u32>]) -> u32 {
+    let mut max_cap = 0u32;
+    for mhz in std::iter::once(class0).chain(extra_classes.iter().flatten().copied()) {
+        if mhz == 0 {
+            return 0;
+        }
+        max_cap = max_cap.max(mhz);
+    }
+    max_cap
 }
 
 fn commit_if_active(scheme: &GUID) -> Result<(), String> {
     if active_scheme().as_ref() != Some(scheme) {
         return Err("Active power scheme changed during update".into());
     }
-    let status = unsafe { PowerSetActiveScheme(None, Some(scheme)) };
-    status
+    unsafe { PowerSetActiveScheme(None, Some(scheme)) }
         .ok()
         .map_err(|e| format!("Failed to activate power settings: {e}"))
+}
+
+fn resolve_extra_freq_writes<FExists>(
+    side: TurboSide,
+    mut class_exists: FExists,
+) -> Result<[(GUID, Option<u32>); 2], String>
+where
+    FExists: FnMut(&GUID) -> Result<bool, u32>,
+{
+    let mut extra = [(PROCFREQMAX1, None), (PROCFREQMAX2, None)];
+    for ((guid, slot), cap) in extra.iter_mut().zip([side.freq_c1, side.freq_c2]) {
+        let Some(mhz) = cap else {
+            continue;
+        };
+        let present = class_exists(guid).map_err(|e| format!("PowerReadValueIndex failed: {e}"))?;
+        if present {
+            *slot = Some(mhz);
+        }
+    }
+    Ok(extra)
+}
+
+fn apply_turbo_sides_with<FExists, FWrite>(
+    ac: Option<TurboSide>,
+    dc: Option<TurboSide>,
+    mut class_exists: FExists,
+    mut write_setting: FWrite,
+) -> Result<(), String>
+where
+    FExists: FnMut(bool, &GUID) -> Result<bool, u32>,
+    FWrite: FnMut(bool, &GUID, u32) -> Result<(), u32>,
+{
+    let ac_plan = ac
+        .map(|side| {
+            Ok::<_, String>((
+                side,
+                resolve_extra_freq_writes(side, |g| class_exists(false, g))?,
+            ))
+        })
+        .transpose()?;
+    let dc_plan = dc
+        .map(|side| {
+            Ok::<_, String>((
+                side,
+                resolve_extra_freq_writes(side, |g| class_exists(true, g))?,
+            ))
+        })
+        .transpose()?;
+    for (is_dc, plan) in [(false, ac_plan), (true, dc_plan)] {
+        let Some((side, extra)) = plan else {
+            continue;
+        };
+        write_setting(is_dc, &PERFBOOSTMODE, side.boost)
+            .map_err(|e| format!("PowerWriteValueIndex failed: {e}"))?;
+        write_setting(is_dc, &PROCFREQMAX, side.freq_c0)
+            .map_err(|e| format!("PowerWriteValueIndex failed: {e}"))?;
+        for (guid, cap) in extra {
+            if let Some(mhz) = cap {
+                write_setting(is_dc, &guid, mhz)
+                    .map_err(|e| format!("PowerWriteValueIndex failed: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_scheme_setting_code(
+    scheme: &GUID,
+    subgroup: &GUID,
+    setting: &GUID,
+    dc: bool,
+    value: u32,
+) -> Result<(), u32> {
+    let code = unsafe {
+        if dc {
+            PowerWriteDCValueIndex(None, scheme, Some(subgroup), Some(setting), value)
+        } else {
+            PowerWriteACValueIndex(None, scheme, Some(subgroup), Some(setting), value).0
+        }
+    };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(code)
+    }
 }
 
 fn write_power_value_for_scheme(
@@ -126,28 +236,24 @@ fn write_power_value_for_scheme(
     dc: bool,
     value: u32,
 ) -> Result<(), String> {
-    unsafe {
-        let mut err = 0u32;
-        if ac {
-            let e = PowerWriteACValueIndex(None, scheme, Some(subgroup), Some(setting), value).0;
-            if e != 0 {
-                err = e;
-            }
+    let mut err = 0u32;
+    if ac {
+        if let Err(e) = write_scheme_setting_code(scheme, subgroup, setting, false, value) {
+            err = e;
         }
-        if dc {
-            let e = PowerWriteDCValueIndex(None, scheme, Some(subgroup), Some(setting), value);
-            if e != 0 {
-                err = e;
-            }
-        }
-        if err != 0 {
-            return Err(format!("PowerWriteValueIndex failed: {err}"));
-        }
-        if is_active {
-            commit_if_active(scheme)?;
-        }
-        Ok(())
     }
+    if dc {
+        if let Err(e) = write_scheme_setting_code(scheme, subgroup, setting, true, value) {
+            err = e;
+        }
+    }
+    if err != 0 {
+        return Err(format!("PowerWriteValueIndex failed: {err}"));
+    }
+    if is_active {
+        commit_if_active(scheme)?;
+    }
+    Ok(())
 }
 
 fn write_power_value(
@@ -203,19 +309,24 @@ fn migrate_legacy_baselines(
         };
         let dc = legacy_dc
             .and_then(parse_saved_turbo_raw)
-            .or_else(|| legacy_autosaver_dc.and_then(parse_saved_turbo_raw));
-        if let Some(dc_pair) = dc {
-            let Some(ac_pair) = legacy_ac.and_then(parse_saved_turbo_raw).or_else(|| {
-                live_active
-                    .filter(|_| active_scheme == Some(&scheme_hex))
-                    .map(|(ac, _)| ac)
-            }) else {
+            .or_else(|| legacy_autosaver_dc.and_then(parse_saved_turbo_raw))
+            .map(|(b, f)| TurboSide::legacy_class0(b, f));
+        if let Some(dc_side) = dc {
+            let Some(ac_side) = legacy_ac
+                .and_then(parse_saved_turbo_raw)
+                .map(|(b, f)| TurboSide::legacy_class0(b, f))
+                .or_else(|| {
+                    live_active
+                        .filter(|_| active_scheme == Some(&scheme_hex))
+                        .map(|(ac, _)| ac)
+                })
+            else {
                 return LegacyMigrationResult {
                     baselines: map,
                     deferred: true,
                 };
             };
-            map.insert(scheme_hex, (ac_pair, dc_pair));
+            map.insert(scheme_hex, (ac_side, dc_side));
         }
         return LegacyMigrationResult {
             baselines: map,
@@ -224,7 +335,7 @@ fn migrate_legacy_baselines(
     }
     // Case 2: release 1.2.1 Auto-Saver saved only Power.AutoSaverPrevTurbo (without GUID)
     // and disabled Turbo on both AC and DC.
-    if let Some(prev_pair) = legacy_autosaver_dc.and_then(parse_saved_turbo_raw) {
+    if let Some((prev_b, prev_f)) = legacy_autosaver_dc.and_then(parse_saved_turbo_raw) {
         let (Some(act_scheme), Some((ac, dc))) = (active_scheme, live_active) else {
             // Live AC/DC read or active scheme failed: defer migration and preserve
             // Power.AutoSaverPrevTurbo so we never clobber an unread custom limit.
@@ -233,8 +344,24 @@ fn migrate_legacy_baselines(
                 deferred: true,
             };
         };
-        let new_ac = if ac == (0, 0) { prev_pair } else { ac };
-        let new_dc = if dc == (0, 0) { prev_pair } else { dc };
+        let new_ac = if ac.is_legacy_disabled() {
+            TurboSide {
+                boost: prev_b,
+                freq_c0: prev_f,
+                ..ac
+            }
+        } else {
+            ac
+        };
+        let new_dc = if dc.is_legacy_disabled() {
+            TurboSide {
+                boost: prev_b,
+                freq_c0: prev_f,
+                ..dc
+            }
+        } else {
+            dc
+        };
         if (new_ac, new_dc) != (ac, dc) {
             map.insert(act_scheme.to_string(), (new_ac, new_dc));
         }
@@ -249,62 +376,96 @@ fn parse_guid_hex(s: &str) -> Option<GUID> {
     u128::from_str_radix(s.trim(), 16).ok().map(GUID::from_u128)
 }
 
-pub fn apply_turbo_raw_for_scheme(
+fn apply_turbo_sides_for_scheme(
     scheme_hex: &str,
-    ac: Option<(u32, u32)>,
-    dc: Option<(u32, u32)>,
+    ac: Option<TurboSide>,
+    dc: Option<TurboSide>,
 ) -> Result<(), String> {
     let scheme = parse_guid_hex(scheme_hex)
         .ok_or_else(|| format!("Invalid power scheme GUID: {scheme_hex}"))?;
     let is_active = require_scheme()? == scheme_hex;
-    // Stage both sides against one GUID and notify Windows only after all writes succeed.
-    if let Some((b, f)) = ac {
-        write_power_value_for_scheme(
-            &scheme,
-            false,
-            &SUB_PROCESSOR,
-            &PERFBOOSTMODE,
-            true,
-            false,
-            b,
-        )?;
-        write_power_value_for_scheme(&scheme, false, &SUB_PROCESSOR, &PROCFREQMAX, true, false, f)?;
-    }
-    if let Some((b, f)) = dc {
-        write_power_value_for_scheme(
-            &scheme,
-            false,
-            &SUB_PROCESSOR,
-            &PERFBOOSTMODE,
-            false,
-            true,
-            b,
-        )?;
-        write_power_value_for_scheme(&scheme, false, &SUB_PROCESSOR, &PROCFREQMAX, false, true, f)?;
-    }
+    apply_turbo_sides_with(
+        ac,
+        dc,
+        |dc, guid| match read_scheme_value_code(&scheme, &SUB_PROCESSOR, guid, dc) {
+            Ok(_) => Ok(true),
+            Err(ERROR_FILE_NOT_FOUND) => Ok(false),
+            Err(code) => Err(code),
+        },
+        |dc, guid, val| write_scheme_setting_code(&scheme, &SUB_PROCESSOR, guid, dc, val),
+    )?;
     if is_active {
         commit_if_active(&scheme)?;
     }
     Ok(())
 }
 
-fn read_turbo_raw_from(
-    ac_b: Option<u32>,
-    ac_f: Option<u32>,
-    dc_b: Option<u32>,
-    dc_f: Option<u32>,
-) -> Option<TurboAcDc> {
-    Some(((ac_b?, ac_f?), (dc_b?, dc_f?)))
+pub fn apply_turbo_raw_for_scheme(
+    scheme_hex: &str,
+    ac: Option<(u32, u32)>,
+    dc: Option<(u32, u32)>,
+) -> Result<(), String> {
+    apply_turbo_sides_for_scheme(scheme_hex, ac.map(TurboSide::from), dc.map(TurboSide::from))
+}
+
+fn assemble_turbo_side(
+    boost: Option<u32>,
+    freq_c0: Option<u32>,
+    freq_c1: Option<Option<u32>>,
+    freq_c2: Option<Option<u32>>,
+) -> Option<TurboSide> {
+    Some(TurboSide {
+        boost: boost?,
+        freq_c0: freq_c0?,
+        freq_c1: freq_c1?,
+        freq_c2: freq_c2?,
+    })
+}
+
+fn read_optional_class_cap(scheme: &GUID, setting: &GUID, dc: bool) -> Result<Option<u32>, u32> {
+    match read_scheme_value_code(scheme, &SUB_PROCESSOR, setting, dc) {
+        Ok(v) => Ok(Some(v)),
+        Err(ERROR_FILE_NOT_FOUND) => Ok(None),
+        Err(code) => Err(code),
+    }
+}
+
+fn read_turbo_side_for_scheme(scheme: &GUID, dc: bool) -> Option<TurboSide> {
+    let boost = read_scheme_value(scheme, &SUB_PROCESSOR, &PERFBOOSTMODE, dc);
+    let freq_c0 = read_scheme_value(scheme, &SUB_PROCESSOR, &PROCFREQMAX, dc);
+    let freq_c1 = read_optional_class_cap(scheme, &PROCFREQMAX1, dc).ok();
+    let freq_c2 = read_optional_class_cap(scheme, &PROCFREQMAX2, dc).ok();
+    assemble_turbo_side(boost, freq_c0, freq_c1, freq_c2)
 }
 
 fn read_turbo_for_scheme(scheme_hex: &str) -> Option<TurboAcDc> {
     let scheme = parse_guid_hex(scheme_hex)?;
-    read_turbo_raw_from(
-        read_scheme_value(&scheme, &SUB_PROCESSOR, &PERFBOOSTMODE, false),
-        read_scheme_value(&scheme, &SUB_PROCESSOR, &PROCFREQMAX, false),
-        read_scheme_value(&scheme, &SUB_PROCESSOR, &PERFBOOSTMODE, true),
-        read_scheme_value(&scheme, &SUB_PROCESSOR, &PROCFREQMAX, true),
-    )
+    Some((
+        read_turbo_side_for_scheme(&scheme, false)?,
+        read_turbo_side_for_scheme(&scheme, true)?,
+    ))
+}
+
+fn read_turbo_mode_with<FRead>(mut read: FRead) -> &'static str
+where
+    FRead: FnMut(&GUID) -> Result<u32, u32>,
+{
+    let boost = read(&PERFBOOSTMODE).unwrap_or(2);
+    if boost == 0 {
+        return "off";
+    }
+    let freq_c0 = read(&PROCFREQMAX).unwrap_or(0);
+    let freq_c1 = match read(&PROCFREQMAX1) {
+        Ok(v) => Some(v),
+        Err(ERROR_FILE_NOT_FOUND) => None,
+        Err(_) => return decode_turbo_mode(boost, 0),
+    };
+    let freq_c2 = match read(&PROCFREQMAX2) {
+        Ok(v) => Some(v),
+        Err(ERROR_FILE_NOT_FOUND) => None,
+        Err(_) => return decode_turbo_mode(boost, 0),
+    };
+    decode_turbo_mode(boost, effective_freq_cap(freq_c0, &[freq_c1, freq_c2]))
 }
 
 pub fn read_turbo_mode() -> String {
@@ -312,9 +473,8 @@ pub fn read_turbo_mode() -> String {
     let Some(scheme) = active_scheme() else {
         return "full".into();
     };
-    let boost = read_scheme_value(&scheme, &SUB_PROCESSOR, &PERFBOOSTMODE, dc).unwrap_or(2);
-    let freq = read_scheme_value(&scheme, &SUB_PROCESSOR, &PROCFREQMAX, dc).unwrap_or(0);
-    decode_turbo_mode(boost, freq).to_string()
+    read_turbo_mode_with(|setting| read_scheme_value_code(&scheme, &SUB_PROCESSOR, setting, dc))
+        .to_string()
 }
 
 static TURBO_LOCK: Mutex<()> = Mutex::new(());
@@ -338,11 +498,93 @@ fn check_scheme(expected: &str, current: Option<&str>) -> Result<(), String> {
 }
 
 type TurboPair = (u32, u32);
-type TurboAcDc = (TurboPair, TurboPair);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TurboSide {
+    pub boost: u32,
+    pub freq_c0: u32,
+    pub freq_c1: Option<u32>,
+    pub freq_c2: Option<u32>,
+}
+
+impl TurboSide {
+    pub const fn uniform(boost: u32, freq: u32) -> Self {
+        Self {
+            boost,
+            freq_c0: freq,
+            freq_c1: Some(freq),
+            freq_c2: Some(freq),
+        }
+    }
+
+    pub const fn legacy_class0(boost: u32, freq_c0: u32) -> Self {
+        Self {
+            boost,
+            freq_c0,
+            freq_c1: None,
+            freq_c2: None,
+        }
+    }
+
+    pub const fn is_legacy_disabled(self) -> bool {
+        self.boost == 0 && self.freq_c0 == 0
+    }
+
+    pub const fn with_override(self, boost: u32, freq: u32) -> Self {
+        Self {
+            boost,
+            freq_c0: freq,
+            freq_c1: match self.freq_c1 {
+                Some(_) => Some(freq),
+                None => None,
+            },
+            freq_c2: match self.freq_c2 {
+                Some(_) => Some(freq),
+                None => None,
+            },
+        }
+    }
+}
+
+impl From<TurboPair> for TurboSide {
+    fn from((boost, freq): TurboPair) -> Self {
+        Self::uniform(boost, freq)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum TurboSideWire {
+    Legacy(u32, u32),
+    PerClass(u32, u32, Option<u32>, Option<u32>),
+}
+
+impl serde::Serialize for TurboSide {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        TurboSideWire::PerClass(self.boost, self.freq_c0, self.freq_c1, self.freq_c2)
+            .serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TurboSide {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match TurboSideWire::deserialize(deserializer)? {
+            TurboSideWire::Legacy(boost, freq) => Ok(Self::legacy_class0(boost, freq)),
+            TurboSideWire::PerClass(boost, freq_c0, freq_c1, freq_c2) => Ok(Self {
+                boost,
+                freq_c0,
+                freq_c1,
+                freq_c2,
+            }),
+        }
+    }
+}
+
+type TurboAcDc = (TurboSide, TurboSide);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TurboCoordinator {
-    /// Original user `(ac, dc)` Turbo pairs keyed by power scheme GUID hex string.
+    /// Original user `(ac, dc)` Turbo settings keyed by power scheme GUID hex string.
     pub baselines: BTreeMap<String, TurboAcDc>,
     pub app_profile_override: Option<TurboPair>,
     pub auto_saver_active: bool,
@@ -350,20 +592,23 @@ pub(crate) struct TurboCoordinator {
 }
 
 impl TurboCoordinator {
-    /// Captures live AC/DC pairs into `baselines` only if this scheme does not already have one.
-    pub fn ensure_baseline(&mut self, scheme: &str, live_ac: (u32, u32), live_dc: (u32, u32)) {
+    /// Captures live AC/DC settings into `baselines` only if this scheme does not already have one.
+    pub fn ensure_baseline(&mut self, scheme: &str, live_ac: TurboSide, live_dc: TurboSide) {
         self.baselines
             .entry(scheme.to_string())
             .or_insert((live_ac, live_dc));
     }
 
-    pub fn effective_for(&self, scheme: &str) -> Option<((u32, u32), (u32, u32))> {
+    pub fn effective_for(&self, scheme: &str) -> Option<TurboAcDc> {
         let &(base_ac, base_dc) = self.baselines.get(scheme)?;
-        let ac = self.app_profile_override.unwrap_or(base_ac);
-        let dc = if let Some(ov) = self.app_profile_override {
-            ov
+        let ac = self
+            .app_profile_override
+            .map(|(b, f)| base_ac.with_override(b, f))
+            .unwrap_or(base_ac);
+        let dc = if let Some((b, f)) = self.app_profile_override {
+            base_dc.with_override(b, f)
         } else if self.auto_saver_active && self.auto_saver_disable_turbo {
-            (0, 0)
+            base_dc.with_override(0, 0)
         } else {
             base_dc
         };
@@ -388,7 +633,7 @@ impl TurboCoordinator {
     ) -> Result<(), String>
     where
         FSave: FnMut(&BTreeMap<String, TurboAcDc>) -> Result<(), String>,
-        FApply: FnMut(&str, TurboPair, TurboPair) -> Result<(), String>,
+        FApply: FnMut(&str, TurboSide, TurboSide) -> Result<(), String>,
     {
         if self.has_any_overlay() && active_scheme.is_none() {
             return Err("Cannot apply Turbo without an active power scheme".into());
@@ -580,7 +825,7 @@ fn reconcile_turbo_for_scheme(active: &str) -> Result<(), String> {
         save_turbo_baselines_map,
         |scheme_id, ac, dc| {
             check_scheme(active, active_scheme_guid().as_deref())?;
-            apply_turbo_raw_for_scheme(scheme_id, Some(ac), Some(dc))
+            apply_turbo_sides_for_scheme(scheme_id, Some(ac), Some(dc))
         },
     )?;
     if !coord.has_any_overlay()
@@ -723,9 +968,9 @@ pub fn set_turbo_mode(mode: &str) -> Result<(), String> {
         }
         if let Some(entry) = coord.baselines.get_mut(&scheme) {
             if dc {
-                entry.1 = (boost, freq);
+                entry.1 = TurboSide::uniform(boost, freq);
             } else {
-                entry.0 = (boost, freq);
+                entry.0 = TurboSide::uniform(boost, freq);
             }
         }
         check_scheme(&scheme, active_scheme_guid().as_deref())?;
@@ -1063,7 +1308,10 @@ mod tests {
         assert!(decode_baselines(Some("{")).is_err());
         assert!(decode_baselines(Some(r#"{"invalid":[[2,0],[4,2700]]}"#)).is_err());
         let guid = guid_to_hex(&SUB_PROCESSOR);
-        let entries = BTreeMap::from([(guid.clone(), ((2, 0), (4, 2700)))]);
+        let entries = BTreeMap::from([(
+            guid.clone(),
+            (TurboSide::uniform(2, 0), TurboSide::uniform(4, 2700)),
+        )]);
         let raw = serde_json::to_string(&entries).unwrap();
         assert_eq!(decode_baselines(Some(&raw)).unwrap(), entries);
         assert!(check_scheme(&guid, Some(&guid)).is_ok());
@@ -1156,10 +1404,11 @@ mod tests {
 
     #[test]
     fn resolves_interleaved_app_profile_and_auto_saver_without_corrupting_baseline() {
-        let full = encode_turbo_mode("full").unwrap();
-        let efficient = encode_turbo_mode("efficient").unwrap();
-        let gaming = encode_turbo_mode("gaming").unwrap();
-        let off = encode_turbo_mode("off").unwrap();
+        let full = TurboSide::from(encode_turbo_mode("full").unwrap());
+        let efficient = TurboSide::from(encode_turbo_mode("efficient").unwrap());
+        let gaming_pair = encode_turbo_mode("gaming").unwrap();
+        let gaming = TurboSide::from(gaming_pair);
+        let off = TurboSide::from(encode_turbo_mode("off").unwrap());
 
         // Order 1: Game on AC -> Unplug -> Exit Game -> Plug in AC => must restore (Full, Efficient)
         let mut schemes = BTreeMap::from([("A".to_string(), (full, efficient))]);
@@ -1167,7 +1416,7 @@ mod tests {
             auto_saver_disable_turbo: true,
             ..Default::default()
         };
-        c1.app_profile_override = Some(gaming);
+        c1.app_profile_override = Some(gaming_pair);
         c1.reconcile_all(
             Some("A"),
             schemes.get("A").copied(),
@@ -1240,7 +1489,7 @@ mod tests {
         .unwrap();
         assert_eq!(schemes2["A"], (full, off));
 
-        c2.app_profile_override = Some(gaming);
+        c2.app_profile_override = Some(gaming_pair);
         c2.reconcile_all(
             Some("A"),
             schemes2.get("A").copied(),
@@ -1284,9 +1533,10 @@ mod tests {
 
     #[test]
     fn restores_turbo_across_scheme_switches_and_after_crash_restart() {
-        let full = encode_turbo_mode("full").unwrap();
-        let efficient = encode_turbo_mode("efficient").unwrap();
-        let gaming = encode_turbo_mode("gaming").unwrap();
+        let full = TurboSide::from(encode_turbo_mode("full").unwrap());
+        let efficient = TurboSide::from(encode_turbo_mode("efficient").unwrap());
+        let gaming_pair = encode_turbo_mode("gaming").unwrap();
+        let gaming = TurboSide::from(gaming_pair);
 
         // Scenario 1: Game starts on scheme A, user switches to scheme B, exits game, returns to A
         let mut schemes = BTreeMap::from([
@@ -1294,7 +1544,7 @@ mod tests {
             ("B".to_string(), (efficient, efficient)),
         ]);
         let mut coord = TurboCoordinator {
-            app_profile_override: Some(gaming),
+            app_profile_override: Some(gaming_pair),
             ..Default::default()
         };
         coord
@@ -1360,14 +1610,14 @@ mod tests {
 
     #[test]
     fn refuses_temporary_turbo_when_baseline_save_fails_and_migrates_legacy_guid_safely() {
-        let full = encode_turbo_mode("full").unwrap();
-        let efficient = encode_turbo_mode("efficient").unwrap();
-        let gaming = encode_turbo_mode("gaming").unwrap();
+        let full = TurboSide::from(encode_turbo_mode("full").unwrap());
+        let efficient = TurboSide::from(encode_turbo_mode("efficient").unwrap());
+        let gaming_pair = encode_turbo_mode("gaming").unwrap();
 
         // Fail-closed: if persisting Power.BaseTurboMap fails, active scheme is NOT modified!
         let mut schemes = BTreeMap::from([("A".to_string(), (full, efficient))]);
         let mut coord = TurboCoordinator {
-            app_profile_override: Some(gaming),
+            app_profile_override: Some(gaming_pair),
             ..Default::default()
         };
         let err = coord.reconcile_all(
@@ -1401,7 +1651,13 @@ mod tests {
             Some((full, efficient)),
         );
         assert!(!migrated.deferred);
-        assert_eq!(migrated.baselines.get(&hex_a), Some(&(full, efficient)));
+        assert_eq!(
+            migrated.baselines.get(&hex_a),
+            Some(&(
+                TurboSide::legacy_class0(2, 0),
+                TurboSide::legacy_class0(4, 0)
+            ))
+        );
         assert_eq!(migrated.baselines.len(), 1);
 
         // Invalid BaseTurboScheme GUID must NOT overwrite any scheme
@@ -1418,7 +1674,7 @@ mod tests {
 
         // Release 1.2.1 upgrade: AutoSaverActive=true, AutoSaverPrevTurbo="efficient", no BaseTurboScheme,
         // and both AC & DC left disabled (0,0) -> migrates onto active scheme and restores efficient on AC!
-        let off = encode_turbo_mode("off").unwrap();
+        let off = TurboSide::from(encode_turbo_mode("off").unwrap());
         let v121 = migrate_legacy_baselines(
             None,
             None,
@@ -1452,16 +1708,17 @@ mod tests {
 
         // Release 1.2.1 upgrade edge cases:
         // 1) AC=(0,0), DC=(2,2700) -> restores ONLY AC to efficient (4,0), preserves DC (2,2700)!
+        let cap_2700 = TurboSide::uniform(2, 2700);
         let ac_only = migrate_legacy_baselines(
             None,
             None,
             None,
             Some("efficient"),
             Some(&hex_a),
-            Some((off, (2, 2700))),
+            Some((off, cap_2700)),
         );
         assert!(!ac_only.deferred);
-        assert_eq!(ac_only.baselines.get(&hex_a), Some(&(efficient, (2, 2700))));
+        assert_eq!(ac_only.baselines.get(&hex_a), Some(&(efficient, cap_2700)));
 
         // 2) AC=(2,0), DC=(0,0) -> preserves AC (2,0), restores ONLY DC to efficient (4,0)
         let dc_only = migrate_legacy_baselines(
@@ -1475,6 +1732,34 @@ mod tests {
         assert!(!dc_only.deferred);
         assert_eq!(dc_only.baselines.get(&hex_a), Some(&(full, efficient)));
 
+        let off_with_c1 = TurboSide {
+            boost: 0,
+            freq_c0: 0,
+            freq_c1: Some(3200),
+            freq_c2: Some(2400),
+        };
+        let hybrid_121 = migrate_legacy_baselines(
+            None,
+            None,
+            None,
+            Some("efficient"),
+            Some(&hex_a),
+            Some((off_with_c1, full)),
+        );
+        assert!(!hybrid_121.deferred);
+        assert_eq!(
+            hybrid_121.baselines.get(&hex_a),
+            Some(&(
+                TurboSide {
+                    boost: 4,
+                    freq_c0: 0,
+                    freq_c1: Some(3200),
+                    freq_c2: Some(2400),
+                },
+                full
+            ))
+        );
+
         // 3) Neither AC nor DC is (0,0) -> no migration needed
         let none_disabled = migrate_legacy_baselines(
             None,
@@ -1482,7 +1767,7 @@ mod tests {
             None,
             Some("efficient"),
             Some(&hex_a),
-            Some((full, (2, 2700))),
+            Some((full, cap_2700)),
         );
         assert!(!none_disabled.deferred);
         assert!(none_disabled.baselines.is_empty());
@@ -1558,9 +1843,10 @@ mod tests {
 
     #[test]
     fn recovers_same_scheme_after_exit_failure_and_partial_entry_write() {
-        let full = encode_turbo_mode("full").unwrap();
-        let gaming = encode_turbo_mode("gaming").unwrap();
-        let dc_base = (4, 2700); // Efficient + 2700 MHz cap on battery
+        let full = TurboSide::from(encode_turbo_mode("full").unwrap());
+        let gaming_pair = encode_turbo_mode("gaming").unwrap();
+        let gaming = TurboSide::from(gaming_pair);
+        let dc_base = TurboSide::uniform(4, 2700); // Efficient + 2700 MHz cap on battery
 
         // Helper simulating sequential AC boost, AC freq, DC boost, DC freq writes like apply_turbo_raw_for_scheme
         #[derive(Clone, Copy)]
@@ -1574,16 +1860,18 @@ mod tests {
                          writes: &mut usize,
                          fail: &mut FailMode,
                          s: &str,
-                         ac: TurboPair,
-                         dc: TurboPair|
+                         ac: TurboSide,
+                         dc: TurboSide|
          -> Result<(), String> {
             let entry = schemes.entry(s.to_string()).or_insert((full, dc_base));
             if matches!(*fail, FailMode::All) {
                 return Err("write denied (all)".into());
             }
-            entry.0 .0 = ac.0;
+            entry.0.boost = ac.boost;
             *writes += 1;
-            entry.0 .1 = ac.1;
+            entry.0.freq_c0 = ac.freq_c0;
+            entry.0.freq_c1 = ac.freq_c1;
+            entry.0.freq_c2 = ac.freq_c2;
             *writes += 1;
             match *fail {
                 FailMode::DcOnly => return Err("write denied (dc)".into()),
@@ -1593,9 +1881,11 @@ mod tests {
                 }
                 FailMode::None | FailMode::All => {}
             }
-            entry.1 .0 = dc.0;
+            entry.1.boost = dc.boost;
             *writes += 1;
-            entry.1 .1 = dc.1;
+            entry.1.freq_c0 = dc.freq_c0;
+            entry.1.freq_c1 = dc.freq_c1;
+            entry.1.freq_c2 = dc.freq_c2;
             *writes += 1;
             Ok(())
         };
@@ -1610,7 +1900,7 @@ mod tests {
         let mut fail = FailMode::None;
 
         // Enter Gaming
-        apply_app_profile_override_with(&mut slot, Some(gaming), &mut pending, |ov| {
+        apply_app_profile_override_with(&mut slot, Some(gaming_pair), &mut pending, |ov| {
             coord.app_profile_override = ov;
             coord.reconcile_all(
                 Some("A"),
@@ -1682,7 +1972,7 @@ mod tests {
         // --- Scenario 2a: Partial write on entry (AC written to Gaming, DC fails once) -> immediate rollback ---
         fail = FailMode::DcOnce;
         let entry_err =
-            apply_app_profile_override_with(&mut slot, Some(gaming), &mut pending, |ov| {
+            apply_app_profile_override_with(&mut slot, Some(gaming_pair), &mut pending, |ov| {
                 coord.app_profile_override = ov;
                 coord.reconcile_all(
                     Some("A"),
@@ -1700,7 +1990,7 @@ mod tests {
         // --- Scenario 2b: Partial write on entry with sustained DC failure -> rollback also fails -> same-scheme retry recovers ---
         fail = FailMode::DcOnly;
         let entry_err2 =
-            apply_app_profile_override_with(&mut slot, Some(gaming), &mut pending, |ov| {
+            apply_app_profile_override_with(&mut slot, Some(gaming_pair), &mut pending, |ov| {
                 coord.app_profile_override = ov;
                 coord.reconcile_all(
                     Some("A"),
@@ -1752,7 +2042,7 @@ mod tests {
         assert_eq!(writes, writes_after_2b);
 
         // --- Scenario 3: Pending retry respects newer Auto-Saver state instead of overwriting it ---
-        apply_app_profile_override_with(&mut slot, Some(gaming), &mut pending, |ov| {
+        apply_app_profile_override_with(&mut slot, Some(gaming_pair), &mut pending, |ov| {
             coord.app_profile_override = ov;
             coord.reconcile_all(
                 Some("A"),
@@ -1796,48 +2086,52 @@ mod tests {
             },
         ));
         // AC returned to Full, DC honors newer Auto-Saver (0,0), baseline kept until Auto-Saver ends
-        assert_eq!(schemes["A"], (full, (0, 0)));
+        assert_eq!(schemes["A"], (full, TurboSide::uniform(0, 0)));
         assert!(coord.baselines.contains_key("A"));
         assert!(!pending);
     }
 
     #[test]
     fn requires_all_four_turbo_reads_and_reconciles_scheme_switch_during_active_game() {
-        // Any missing read (including PROCFREQMAX) must return None instead of silently substituting 0
         assert_eq!(
-            read_turbo_raw_from(None, Some(0), Some(4), Some(2700)),
+            assemble_turbo_side(None, Some(0), Some(None), Some(None)),
             None
         );
         assert_eq!(
-            read_turbo_raw_from(Some(2), None, Some(4), Some(2700)),
+            assemble_turbo_side(Some(2), None, Some(None), Some(None)),
             None
         );
         assert_eq!(
-            read_turbo_raw_from(Some(2), Some(0), None, Some(2700)),
+            assemble_turbo_side(Some(2), Some(0), None, Some(None)),
             None
         );
-        assert_eq!(read_turbo_raw_from(Some(2), Some(0), Some(4), None), None);
-        // Genuine 0 (no cap) is preserved cleanly
         assert_eq!(
-            read_turbo_raw_from(Some(2), Some(0), Some(4), Some(0)),
-            Some(((2, 0), (4, 0)))
+            assemble_turbo_side(Some(2), Some(0), Some(None), None),
+            None
         );
         assert_eq!(
-            read_turbo_raw_from(Some(2), Some(0), Some(4), Some(2700)),
-            Some(((2, 0), (4, 2700)))
+            assemble_turbo_side(Some(2), Some(0), Some(Some(3600)), Some(None)),
+            Some(TurboSide {
+                boost: 2,
+                freq_c0: 0,
+                freq_c1: Some(3600),
+                freq_c2: None,
+            })
         );
 
         // Switching power plan A -> B while Gaming profile is STILL active:
         // A is immediately restored to (Full, Efficient) and B receives (Gaming, Gaming).
-        let full = encode_turbo_mode("full").unwrap();
-        let efficient = encode_turbo_mode("efficient").unwrap();
-        let gaming = encode_turbo_mode("gaming").unwrap();
+        let full = TurboSide::from(encode_turbo_mode("full").unwrap());
+        let efficient = TurboSide::from(encode_turbo_mode("efficient").unwrap());
+        let gaming_pair = encode_turbo_mode("gaming").unwrap();
+        let gaming = TurboSide::from(gaming_pair);
+        let eff_2700 = TurboSide::uniform(4, 2700);
         let mut schemes = BTreeMap::from([
             ("A".to_string(), (full, efficient)),
-            ("B".to_string(), (efficient, (4, 2700))),
+            ("B".to_string(), (efficient, eff_2700)),
         ]);
         let mut coord = TurboCoordinator {
-            app_profile_override: Some(gaming),
+            app_profile_override: Some(gaming_pair),
             ..Default::default()
         };
         coord
@@ -1882,7 +2176,286 @@ mod tests {
             )
             .unwrap();
         assert_eq!(schemes["A"], (full, efficient));
-        assert_eq!(schemes["B"], (efficient, (4, 2700)));
+        assert_eq!(schemes["B"], (efficient, eff_2700));
         assert!(coord.baselines.is_empty());
+    }
+
+    #[test]
+    fn combines_frequency_caps_across_hybrid_efficiency_classes() {
+        assert_eq!(effective_freq_cap(0, &[None, None]), 0);
+        assert_eq!(effective_freq_cap(0, &[Some(0), Some(0)]), 0);
+        assert_eq!(effective_freq_cap(3600, &[None, None]), 3600);
+        assert_eq!(effective_freq_cap(3600, &[Some(3600), Some(3600)]), 3600);
+        assert_eq!(effective_freq_cap(3600, &[Some(0), Some(0)]), 0);
+        assert_eq!(effective_freq_cap(0, &[Some(3600), Some(0)]), 0);
+        assert_eq!(effective_freq_cap(2800, &[Some(4500), None]), 4500);
+        assert_eq!(effective_freq_cap(2800, &[Some(3600), Some(2400)]), 3600);
+    }
+
+    #[test]
+    fn reads_turbo_mode_across_hybrid_classes_and_boost_off_short_circuit() {
+        assert_eq!(
+            read_turbo_mode_with(|g| {
+                if *g == PERFBOOSTMODE {
+                    Ok(0)
+                } else {
+                    Err(5)
+                }
+            }),
+            "off"
+        );
+        assert_eq!(
+            read_turbo_mode_with(|g| {
+                if *g == PERFBOOSTMODE {
+                    Ok(4)
+                } else if *g == PROCFREQMAX {
+                    Ok(0)
+                } else {
+                    Err(5)
+                }
+            }),
+            "efficient"
+        );
+        assert_eq!(
+            read_turbo_mode_with(|g| {
+                if *g == PERFBOOSTMODE {
+                    Ok(2)
+                } else if *g == PROCFREQMAX {
+                    Ok(3600)
+                } else if *g == PROCFREQMAX1 {
+                    Err(5)
+                } else {
+                    Err(ERROR_FILE_NOT_FOUND)
+                }
+            }),
+            "full"
+        );
+        assert_eq!(
+            read_turbo_mode_with(|g| {
+                if *g == PERFBOOSTMODE {
+                    Ok(2)
+                } else if *g == PROCFREQMAX || *g == PROCFREQMAX1 {
+                    Ok(3600)
+                } else {
+                    Err(ERROR_FILE_NOT_FOUND)
+                }
+            }),
+            "gaming"
+        );
+        assert_eq!(
+            read_turbo_mode_with(|g| {
+                if *g == PERFBOOSTMODE {
+                    Ok(2)
+                } else if *g == PROCFREQMAX {
+                    Ok(3600)
+                } else if *g == PROCFREQMAX1 {
+                    Ok(0)
+                } else {
+                    Err(ERROR_FILE_NOT_FOUND)
+                }
+            }),
+            "full"
+        );
+    }
+
+    #[test]
+    fn preserves_asymmetric_per_class_baselines_across_override_and_wire_format() {
+        let asymmetric_ac = TurboSide {
+            boost: 2,
+            freq_c0: 4500,
+            freq_c1: Some(2800),
+            freq_c2: Some(0),
+        };
+        let asymmetric_dc = TurboSide {
+            boost: 4,
+            freq_c0: 3000,
+            freq_c1: Some(2400),
+            freq_c2: None,
+        };
+        let guid = guid_to_hex(&SUB_PROCESSOR);
+        let map = BTreeMap::from([(guid.clone(), (asymmetric_ac, asymmetric_dc))]);
+        let json = serde_json::to_string(&map).unwrap();
+        assert_eq!(decode_baselines(Some(&json)).unwrap(), map);
+
+        let legacy_json = format!(r#"{{"{guid}":[[2,0],[4,2700]]}}"#);
+        let decoded_legacy = decode_baselines(Some(&legacy_json)).unwrap();
+        assert_eq!(
+            decoded_legacy[&guid],
+            (
+                TurboSide::legacy_class0(2, 0),
+                TurboSide::legacy_class0(4, 2700)
+            )
+        );
+
+        let legacy_coord = TurboCoordinator {
+            baselines: decoded_legacy,
+            app_profile_override: None,
+            auto_saver_active: true,
+            auto_saver_disable_turbo: true,
+        };
+        assert_eq!(
+            legacy_coord.effective_for(&guid),
+            Some((
+                TurboSide::legacy_class0(2, 0),
+                TurboSide::legacy_class0(0, 0),
+            ))
+        );
+
+        let gaming_pair = encode_turbo_mode("gaming").unwrap();
+        let mut live = BTreeMap::from([(guid.clone(), (asymmetric_ac, asymmetric_dc))]);
+        let mut coord = TurboCoordinator {
+            app_profile_override: Some(gaming_pair),
+            ..Default::default()
+        };
+        coord
+            .reconcile_all(
+                Some(&guid),
+                live.get(&guid).copied(),
+                |_| Ok(()),
+                |s, ac, dc| {
+                    live.insert(s.to_string(), (ac, dc));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            live[&guid],
+            (
+                TurboSide::uniform(gaming_pair.0, gaming_pair.1),
+                TurboSide {
+                    boost: gaming_pair.0,
+                    freq_c0: gaming_pair.1,
+                    freq_c1: Some(gaming_pair.1),
+                    freq_c2: None,
+                },
+            )
+        );
+
+        coord.app_profile_override = None;
+        coord
+            .reconcile_all(
+                Some(&guid),
+                live.get(&guid).copied(),
+                |_| Ok(()),
+                |s, ac, dc| {
+                    live.insert(s.to_string(), (ac, dc));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(live[&guid], (asymmetric_ac, asymmetric_dc));
+        assert!(coord.baselines.is_empty());
+    }
+
+    #[test]
+    fn writes_all_supported_hybrid_freq_classes_and_probes_before_writing() {
+        let mut written = Vec::new();
+        apply_turbo_sides_with(
+            Some(TurboSide::uniform(2, 3600)),
+            None,
+            |_, _| Ok(true),
+            |dc, g, v| {
+                written.push((dc, *g, v));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            written,
+            vec![
+                (false, PERFBOOSTMODE, 2),
+                (false, PROCFREQMAX, 3600),
+                (false, PROCFREQMAX1, 3600),
+                (false, PROCFREQMAX2, 3600),
+            ]
+        );
+
+        let mut legacy_written = Vec::new();
+        apply_turbo_sides_with(
+            Some(TurboSide::legacy_class0(2, 2700)),
+            None,
+            |_, _| Ok(true),
+            |dc, g, v| {
+                legacy_written.push((dc, *g, v));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            legacy_written,
+            vec![(false, PERFBOOSTMODE, 2), (false, PROCFREQMAX, 2700)]
+        );
+
+        let mut written_old = Vec::new();
+        apply_turbo_sides_with(
+            Some(TurboSide::uniform(2, 0)),
+            None,
+            |_, g| Ok(*g != PROCFREQMAX2),
+            |dc, g, v| {
+                written_old.push((dc, *g, v));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            written_old,
+            vec![
+                (false, PERFBOOSTMODE, 2),
+                (false, PROCFREQMAX, 0),
+                (false, PROCFREQMAX1, 0),
+            ]
+        );
+
+        let mut writes_on_probe_err = Vec::new();
+        let err_probe = apply_turbo_sides_with(
+            Some(TurboSide::uniform(2, 3600)),
+            Some(TurboSide::uniform(0, 0)),
+            |dc, g| {
+                if dc && *g == PROCFREQMAX1 {
+                    Err(5)
+                } else {
+                    Ok(true)
+                }
+            },
+            |dc, g, v| {
+                writes_on_probe_err.push((dc, *g, v));
+                Ok(())
+            },
+        );
+        assert!(err_probe.is_err());
+        assert!(writes_on_probe_err.is_empty());
+
+        let err_write_not_found = apply_turbo_sides_with(
+            Some(TurboSide::uniform(2, 3600)),
+            None,
+            |_, _| Ok(true),
+            |_, g, _| {
+                if *g == PROCFREQMAX1 {
+                    Err(ERROR_FILE_NOT_FOUND)
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(err_write_not_found.is_err());
+
+        let mut extra_written = false;
+        let err_primary = apply_turbo_sides_with(
+            Some(TurboSide::uniform(2, 3600)),
+            None,
+            |_, _| Ok(true),
+            |_, g, _| {
+                if *g == PROCFREQMAX {
+                    Err(5)
+                } else {
+                    if *g == PROCFREQMAX1 || *g == PROCFREQMAX2 {
+                        extra_written = true;
+                    }
+                    Ok(())
+                }
+            },
+        );
+        assert!(err_primary.is_err());
+        assert!(!extra_written);
     }
 }

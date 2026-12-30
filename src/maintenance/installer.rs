@@ -1318,7 +1318,7 @@ mod tests {
 
     #[test]
     fn removal_waits_for_tray_and_successful_power_restore() {
-        use crate::features::power_tuning::TurboCoordinator;
+        use crate::features::power_tuning::{TurboCoordinator, TurboSide};
         assert!(remove_after_restore(
             || Err::<(), _>("busy".into()),
             || panic!("tray still active"),
@@ -1327,11 +1327,13 @@ mod tests {
         .is_err());
         for connected in [true, false] {
             let mut coordinator = TurboCoordinator::default();
-            coordinator.ensure_baseline("scheme", (2, 2700), (4, 1900));
+            let base_ac = TurboSide::uniform(2, 2700);
+            let base_dc = TurboSide::uniform(4, 1900);
+            coordinator.ensure_baseline("scheme", base_ac, base_dc);
             let mut live = if connected {
-                ((2, 3600), (2, 3600))
+                (TurboSide::uniform(2, 3600), TurboSide::uniform(2, 3600))
             } else {
-                ((2, 2700), (0, 0))
+                (base_ac, TurboSide::uniform(0, 0))
             };
             let mut removed = false;
             for fail in [true, false] {
@@ -1360,7 +1362,7 @@ mod tests {
                 assert_eq!(removed, !fail);
                 assert_eq!(coordinator.baselines.is_empty(), !fail);
             }
-            assert_eq!(live, ((2, 2700), (4, 1900)));
+            assert_eq!(live, (base_ac, base_dc));
         }
     }
 
