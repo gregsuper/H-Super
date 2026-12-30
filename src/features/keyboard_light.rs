@@ -478,6 +478,8 @@ fn change_suppression(is_lock: bool, active: bool) {
     if let Err(e) = result {
         *pending = Some(active);
         crate::maintenance::logger::warn(&format!("Keyboard backlight retry pending: {e}"));
+    } else {
+        crate::reactor::notify_refresh();
     }
 }
 

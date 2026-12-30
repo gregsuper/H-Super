@@ -91,6 +91,12 @@ pub fn apply_preset(preset: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn choose_preset(preset: &str) -> Result<(), String> {
+    crate::hardware::privileged::run_action("charge-limit", preset, true)?;
+    save_chosen(preset);
+    Ok(())
+}
+
 pub fn save_chosen(preset: &str) {
     let canonical = match preset.to_ascii_lowercase().as_str() {
         "home" => "Home",

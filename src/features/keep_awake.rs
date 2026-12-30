@@ -2,7 +2,7 @@ use crate::native::registry::{self, H_SUPER_KEY};
 use crate::native::win32;
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, LazyLock, Mutex, OnceLock};
 
 const UNTIL_TURNED_OFF: &str = "until turned off";
 const VK_F15: u16 = 0x7E;
@@ -18,12 +18,11 @@ pub struct KeepAwakeState {
     pub remote_mode: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Inner {
     until: Option<DateTime<Utc>>,
     until_forever: bool,
     chosen_minutes: Option<u32>,
-    watcher_running: bool,
 }
 
 static STATE: OnceLock<Mutex<Inner>> = OnceLock::new();
@@ -82,13 +81,13 @@ fn parse_stored_until(text: &str, now: DateTime<Utc>) -> StoredUntil {
     StoredUntil::Expired
 }
 
-pub fn resume_if_needed() {
+fn resume_if_needed() {
     let stored = registry::read_hkcu_string(H_SUPER_KEY, "Awake.Until");
     let remote = registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Remote").unwrap_or(false);
     if let Some(text) = stored {
         match parse_stored_until(&text, Utc::now()) {
             StoredUntil::Forever => {
-                let _ = start(None);
+                begin_until(None, true, None);
                 return;
             }
             StoredUntil::Active(utc) => {
@@ -102,11 +101,12 @@ pub fn resume_if_needed() {
         let _ = registry::write_hkcu_string(H_SUPER_KEY, "Awake.Until", None);
         let _ = registry::write_hkcu_dword(H_SUPER_KEY, "Awake.Minutes", None);
     } else if remote {
-        let _ = start(None);
+        begin_until(None, true, None);
     }
 }
 
-pub fn start(minutes: Option<u32>) -> Result<(), String> {
+fn start(minutes: Option<u32>) -> Result<(), String> {
+    registry::write_hkcu_flag(H_SUPER_KEY, "Awake.Remote", None)?;
     match minutes {
         Some(m) if m > 0 => {
             let end = Utc::now() + Duration::minutes(m as i64);
@@ -118,14 +118,10 @@ pub fn start(minutes: Option<u32>) -> Result<(), String> {
 }
 
 fn begin_until(until: Option<DateTime<Utc>>, forever: bool, chosen_minutes: Option<u32>) {
-    let need_watcher = {
-        let mut guard = state_lock().lock().unwrap();
-        guard.until = until;
-        guard.until_forever = forever;
-        guard.chosen_minutes = chosen_minutes;
-        let start_w = !guard.watcher_running;
-        guard.watcher_running = true;
-        start_w
+    *state_lock().lock().unwrap() = Inner {
+        until,
+        until_forever: forever,
+        chosen_minutes,
     };
 
     let until_str = if forever {
@@ -140,67 +136,104 @@ fn begin_until(until: Option<DateTime<Utc>>, forever: bool, chosen_minutes: Opti
         Some(chosen_minutes.unwrap_or(0)),
     );
     apply_execution_flags();
+}
 
-    if need_watcher {
-        std::thread::spawn(|| loop {
-            std::thread::sleep(std::time::Duration::from_secs(15));
-            let (active, expired, keep_apps) = {
-                let mut g = state_lock().lock().unwrap();
-                let exp = !g.until_forever && g.until.is_some_and(|u| Utc::now() >= u);
-                if exp {
-                    g.until = None;
-                    g.until_forever = false;
-                    g.chosen_minutes = None;
-                }
-                let act = g.until_forever || g.until.is_some();
-                let apps = registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Apps").unwrap_or(false);
-                if !act {
-                    g.watcher_running = false;
-                }
-                (act, exp, apps)
-            };
-            if expired {
-                let _ = registry::write_hkcu_string(H_SUPER_KEY, "Awake.Until", None);
-                let _ = registry::write_hkcu_dword(H_SUPER_KEY, "Awake.Minutes", None);
-                win32::set_execution_state(false, false);
-                break;
-            }
-            if !active {
-                break;
-            }
-            if keep_apps {
-                win32::tap_key(VK_F15);
-            }
-        });
+#[derive(Clone, Copy)]
+pub enum Command {
+    Off,
+    Start(Option<u32>),
+    Remote(bool),
+    ToggleRemote,
+    Screen(bool),
+    Apps(bool),
+    Resume,
+}
+
+impl Command {
+    fn apply(self) -> Result<(), String> {
+        match self {
+            Self::Off | Self::Remote(false) => stop(),
+            Self::Start(minutes) => start(minutes)?,
+            Self::Remote(true) => start_remote_mode()?,
+            Self::ToggleRemote => return Self::Remote(!snapshot().remote_mode).apply(),
+            Self::Screen(on) => set_keep_screen_on(on)?,
+            Self::Apps(on) => set_keep_apps_active(on)?,
+            Self::Resume => resume_if_needed(),
+        }
+        Ok(())
     }
 }
 
-pub fn stop() {
-    {
-        let mut guard = state_lock().lock().unwrap();
-        guard.until = None;
-        guard.until_forever = false;
-        guard.chosen_minutes = None;
+pub fn submit(command: Command) {
+    static REQUESTS: LazyLock<mpsc::Sender<Command>> = LazyLock::new(|| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || watch(rx));
+        tx
+    });
+    REQUESTS.send(command).unwrap();
+}
+
+fn next_command(requests: &mpsc::Receiver<Command>, state: Inner) -> Option<Command> {
+    if !state.until_forever && state.until.is_none() {
+        return requests.recv().ok();
     }
+    let interval = std::time::Duration::from_secs(15);
+    loop {
+        let wait = state.until.map_or(interval, |end| {
+            (end - Utc::now())
+                .to_std()
+                .unwrap_or_default()
+                .min(interval)
+        });
+        match requests.recv_timeout(wait) {
+            Ok(command) => return Some(command),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if state.until.is_some_and(|end| Utc::now() >= end) {
+                    return Some(Command::Off);
+                }
+                if registry::read_hkcu_flag(H_SUPER_KEY, "Awake.Apps").unwrap_or(false) {
+                    win32::tap_key(VK_F15);
+                }
+            }
+        }
+    }
+}
+
+fn watch(requests: mpsc::Receiver<Command>) {
+    loop {
+        let state = *state_lock().lock().unwrap();
+        let Some(command) = next_command(&requests, state) else {
+            break;
+        };
+        if let Err(e) = command.apply() {
+            crate::maintenance::logger::warn(&format!("Keep Awake failed: {e}"));
+        }
+        crate::reactor::notify_refresh();
+    }
+}
+
+fn stop() {
+    *state_lock().lock().unwrap() = Inner::default();
     let _ = registry::write_hkcu_string(H_SUPER_KEY, "Awake.Until", None);
     let _ = registry::write_hkcu_dword(H_SUPER_KEY, "Awake.Minutes", None);
     let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Awake.Remote", None);
     win32::set_execution_state(false, false);
 }
 
-pub fn set_keep_screen_on(on: bool) -> Result<(), String> {
+fn set_keep_screen_on(on: bool) -> Result<(), String> {
     registry::write_hkcu_flag(H_SUPER_KEY, "Awake.Screen", Some(on))?;
     apply_execution_flags();
     Ok(())
 }
 
-pub fn set_keep_apps_active(on: bool) -> Result<(), String> {
+fn set_keep_apps_active(on: bool) -> Result<(), String> {
     registry::write_hkcu_flag(H_SUPER_KEY, "Awake.Apps", Some(on))
 }
 
-pub fn start_remote_mode() -> Result<(), String> {
+fn start_remote_mode() -> Result<(), String> {
     registry::write_hkcu_flag(H_SUPER_KEY, "Awake.Remote", Some(true))?;
-    start(None)?;
+    begin_until(None, true, None);
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(800));
         win32::turn_monitor_off();
@@ -232,6 +265,20 @@ fn apply_execution_flags() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expiry_and_manual_stop_are_local_to_the_awake_watcher() {
+        let (send, commands) = mpsc::channel();
+        let mut state = Inner {
+            until: Some(Utc::now() - Duration::seconds(1)),
+            until_forever: false,
+            chosen_minutes: Some(30),
+        };
+        assert!(matches!(next_command(&commands, state), Some(Command::Off)));
+        state.until = Some(Utc::now() + Duration::minutes(30));
+        send.send(Command::Off).unwrap();
+        assert!(matches!(next_command(&commands, state), Some(Command::Off)));
+    }
 
     #[test]
     fn parses_stored_until_forever_future_expired_and_invalid() {
@@ -273,7 +320,6 @@ mod tests {
             until: None,
             until_forever: true,
             chosen_minutes: None,
-            watcher_running: true,
         };
         let st_forever = snapshot_from(&forever, true, true, false);
         assert!(st_forever.active);
@@ -285,7 +331,6 @@ mod tests {
             until: Some(dt),
             until_forever: false,
             chosen_minutes: Some(45),
-            watcher_running: true,
         };
         let st_timed = snapshot_from(&timed, false, false, true);
         assert!(st_timed.active);

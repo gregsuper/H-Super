@@ -109,12 +109,13 @@ impl ControlSample {
 
     // A hotkey, profile or schedule can change a control during the firmware reads.
     pub fn publish(&self) {
-        let publish = |key, before: &Option<String>, observed: Option<&str>| {
+        let mut changed = false;
+        let mut publish = |key, before: &Option<String>, observed: Option<&str>| {
             if observed.is_some()
                 && observed != before.as_deref()
                 && registry::read_hkcu_string(H_SUPER_KEY, key) == *before
             {
-                let _ = registry::write_hkcu_string(H_SUPER_KEY, key, observed);
+                changed |= registry::write_hkcu_string(H_SUPER_KEY, key, observed).is_ok();
             }
         };
         if let (Some(start), Some(end)) = self.charge {
@@ -127,6 +128,11 @@ impl ControlSample {
         publish("Light.Current", &self.previous_light, self.light.as_deref());
         if self.previous_performance == performance_mode::current_stored_state() {
             performance_mode::publish_bios_mode(&self.performance);
+            changed |=
+                matches!(self.performance, Ok(Some(mode)) if mode != self.previous_performance);
+        }
+        if changed {
+            crate::ui::tray_menu::refresh();
         }
     }
 }

@@ -164,11 +164,7 @@ impl MainWindow {
                 }
             }
             MainMsg::TouchpadVibration(v) => {
-                if let Err(e) = touchpad::set_vibration(v) {
-                    self.error = Some(e);
-                } else {
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Controls, ctx, move || touchpad::set_vibration(v));
             }
             MainMsg::TouchpadPress(v) => {
                 if let Err(e) = touchpad::set_press(v) {
@@ -206,7 +202,12 @@ impl MainWindow {
                 }
             }
             MainMsg::SetSpatialAudio(spatial) => {
-                self.run_priv("spatial-audio", if spatial { "true" } else { "false" }, ctx);
+                self.run_priv_async(
+                    Probe::Audio,
+                    "spatial-audio",
+                    if spatial { "true" } else { "false" },
+                    ctx,
+                );
             }
             MainMsg::SetAudioOutput(id) => {
                 if let Err(e) = crate::features::audio::set_default_output(&id) {
@@ -233,12 +234,10 @@ impl MainWindow {
                 }
             }
             MainMsg::DisplayRateHz(opt_hz) => {
-                self.error = match opt_hz {
+                self.run_control(Probe::Panel, ctx, move || match opt_hz {
                     Some(hz) => display::set_refresh_rate(hz),
                     None => display::set_auto_rate(true),
-                }
-                .err();
-                self.refresh(ctx);
+                });
             }
             MainMsg::ToggleSkipAutoRateFullscreen(on) => {
                 if let Err(e) = display::set_skip_auto_rate_fullscreen(on) {
@@ -291,15 +290,10 @@ impl MainWindow {
                 }
             }
             MainMsg::ColorMode(mode) => {
-                if let Err(e) = display::set_color_mode(mode) {
-                    self.error = Some(e);
-                } else {
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Panel, ctx, move || display::set_color_mode(mode));
             }
             MainMsg::ToggleNativeWhite(on) => {
-                let _ = display::set_native_white(on);
-                self.refresh(ctx);
+                self.run_control(Probe::Panel, ctx, move || display::set_native_white(on));
             }
             MainMsg::ToggleAdaptiveBrightness(on) => {
                 if let Err(e) = crate::features::power_tuning::set_adaptive_brightness(on) {
@@ -310,28 +304,13 @@ impl MainWindow {
                 }
             }
             MainMsg::ToggleDrr(on) => {
-                if let Err(e) = display::set_drr_enabled(on) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Panel, ctx, move || display::set_drr_enabled(on));
             }
             MainMsg::ShadowBoost(level) => {
-                if let Err(e) = display::set_shadow_boost(level) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Panel, ctx, move || display::set_shadow_boost(level));
             }
             MainMsg::EyeCareMode(mode) => {
-                if let Err(e) = display::set_eye_care(mode) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Panel, ctx, move || display::set_eye_care(mode));
             }
             MainMsg::PickIccProfile => {
                 let title = t("Choose color profile (.icc / .icm)");
@@ -362,15 +341,10 @@ impl MainWindow {
                 }
             }
             MainMsg::ToggleExternalOnly(on) => {
-                if let Err(e) = display::set_external_only(on) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Panel, ctx, move || display::set_external_only(on));
             }
             MainMsg::ShowBlackCurtain => {
-                display::show_black_curtain();
+                crate::reactor::controls::submit(display::show_black_curtain);
             }
             _ => unreachable!(),
         }

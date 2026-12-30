@@ -51,6 +51,7 @@ pub fn run_action(name: &str, value: &str, allow_uac: bool) -> Result<(), String
 
 fn persist_user_state(name: &str, value: &str) {
     match name {
+        "startup-enabled" => crate::maintenance::autostart::refresh(),
         "charge-limit" => {
             if let Ok((s, e)) = charge_limit::range(value) {
                 if let Some(canonical) = charge_limit::from_range(s, e) {

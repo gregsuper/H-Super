@@ -66,6 +66,7 @@ cargo build --release
 - On **Metrics**: click **Start**, verify smooth chart updates (`1s–30s`), compact vs wide layout, `<1 ms` hover tooltips, `0` continuity across dGPU sleep without waking it, CSV log flush/clear, and HWiNFO64 registry toggle; verify `0%` background overhead when **Stopped**.
 - Switch Light / Dark theme, Mica / Acrylic / None backdrop, and `EN` / `RU` / `ZH` languages.
 - Test both WinUI and Classic Win32 tray menus and the 3-way `ComboBox` placement (*Main / More / Hidden*).
+- With both menu styles, change a charge preset and close the main window before it finishes. Right-click during the write and again after completion. The menu must open without waiting and show the applied preset on the next open. Repeat from the tray with the window closed; cancel an elevation prompt and check that the previous selection remains.
 - Close main window to tray, wait 10 seconds, check Task Manager: process shows **Efficiency mode** (green leaf on Windows 11), `0%` CPU, and low working set.
 - Re-open main window: verify Efficiency mode turns off immediately and UI feels snappy.
 - Test **Settings -> Backup / Restore**, **Copy diagnostics**, and **Check again** (GitHub release check + 1-click updater).

@@ -30,48 +30,18 @@ impl MainWindow {
                 self.run_priv("lid-power-on", val, ctx);
             }
             MainMsg::ChargePreset(preset) => {
-                self.refreshes.begin_write(Probe::Controls);
-                // Optimistically update UI immediately; BIOS Off preset sleeps 1s in background
                 self.snap.charge.current = Some(preset.to_string());
                 self.snap.charge.chosen = Some(preset.to_string());
                 self.snap.charge.once = false;
-                let done = ctx.completion();
-                std::thread::spawn(move || {
-                    let res = privileged::run_action("charge-limit", preset, true);
-                    if res.is_ok() {
-                        charge_limit::save_chosen(preset);
-                    }
-                    let _ = done.complete(MainMsg::ChargePresetDone { preset, res });
+                self.run_control(Probe::Controls, ctx, move || {
+                    charge_limit::choose_preset(preset)
                 });
-            }
-            MainMsg::ChargePresetDone { preset: _, res } => {
-                self.refreshes.end_write(Probe::Controls);
-                if let Err(e) = res {
-                    self.error = Some(t(&e));
-                } else {
-                    self.error = None;
-                }
-                self.refresh(ctx);
             }
             MainMsg::ToggleChargeOnce(on) => {
-                self.refreshes.begin_write(Probe::Controls);
-                // Optimistically flip the switch immediately so it never freezes for 2-3s
                 self.snap.charge.once = on;
-                let pl = win32::get_power_state().plugged_in;
-                let done = ctx.completion();
-                std::thread::spawn(move || {
-                    let res = charge_limit::set_charge_once(on, pl);
-                    let _ = done.complete(MainMsg::ChargeOnceDone(res));
+                self.run_control(Probe::Controls, ctx, move || {
+                    charge_limit::set_charge_once(on, win32::get_power_state().plugged_in)
                 });
-            }
-            MainMsg::ChargeOnceDone(res) => {
-                self.refreshes.end_write(Probe::Controls);
-                if let Err(e) = res {
-                    self.error = Some(t(&e));
-                } else {
-                    self.error = None;
-                }
-                self.refresh(ctx);
             }
             MainMsg::ToggleChargeTurbo(on) => {
                 let val = if on { "true" } else { "false" };
@@ -137,11 +107,9 @@ impl MainWindow {
                 self.run_priv_async(Probe::Controls, "performance-mode", val, ctx);
             }
             MainMsg::WinPowerMode(val) => {
-                if let Err(e) = win32::set_power_overlay_mode(val) {
-                    self.error = Some(e);
-                } else {
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Power, ctx, move || {
+                    win32::set_power_overlay_mode(val)
+                });
             }
             MainMsg::TogglePowerUnlock(on) => {
                 let val = if on { "true" } else { "false" };
@@ -156,12 +124,9 @@ impl MainWindow {
                 }
             }
             MainMsg::CpuTurboMode(mode) => {
-                if let Err(e) = crate::features::power_tuning::set_turbo_mode(mode) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Power, ctx, move || {
+                    crate::features::power_tuning::set_turbo_mode(mode)
+                });
             }
             MainMsg::SleepHibernateDc(secs) => {
                 if let Err(e) = crate::features::power_tuning::set_sleep_hibernate_dc_secs(secs) {
@@ -364,7 +329,7 @@ impl MainWindow {
                 self.error = None;
                 self.info = None;
                 let done = ctx.completion();
-                std::thread::spawn(move || {
+                crate::reactor::controls::submit(move || {
                     let res = privileged::apply_gpu_mode(mode);
                     let _ = done.complete(MainMsg::GpuModeDone(res));
                 });

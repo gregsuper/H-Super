@@ -11,7 +11,7 @@ use crate::features::{
 };
 use crate::hardware::privileged;
 use crate::i18n::{t, tf};
-use crate::maintenance::{autostart, backup};
+use crate::maintenance::backup;
 use crate::native::{registry, win32};
 use crate::reactor::build_diagnostics;
 use crate::state::probes::{Probe, Reading};
@@ -114,20 +114,12 @@ pub enum MainMsg {
     MetricsTick,
     MetricsDeferredTick,
     // Keep awake
-    KeepAwakeChoice(usize),
-    ToggleKeepScreenOn(bool),
-    ToggleKeepAppsActive(bool),
-    ToggleRemoteMode(bool),
+    KeepAwake(keep_awake::Command),
     ToggleLidAc(bool),
     ToggleLidDc(bool),
     // Charge limit
     ChargePreset(&'static str),
-    ChargePresetDone {
-        preset: &'static str,
-        res: Result<(), String>,
-    },
     ToggleChargeOnce(bool),
-    ChargeOnceDone(Result<(), String>),
     ToggleChargeTurbo(bool),
     OpenBatteryReport,
     BatteryReportDone(Result<(), String>),
@@ -328,7 +320,7 @@ pub enum MainMsg {
     UpdatesDone(Result<crate::maintenance::updater::ReleaseCheck, String>),
     OpenUpdateRelease,
     OpenRepository,
-    PrivDone(Probe, &'static str, Result<(), String>),
+    ControlDone(Probe, Result<(), String>),
     OpenUninstall,
 }
 
@@ -373,6 +365,7 @@ impl Drop for MainWindow {
     fn drop(&mut self) {
         custom_binds::cancel_capture();
         MAIN_SENDER.with(|s| *s.borrow_mut() = None);
+        crate::ui::tray_menu::refresh();
         win32::set_efficiency_mode(true);
         win32::trim_working_set();
     }
@@ -525,17 +518,9 @@ impl Component for MainWindow {
                 let next_delay = Duration::from_secs(if polling { 3 } else { 10 });
                 self.sensor_timer = Some(ctx.set_timeout(next_delay, MainMsg::TickSensors));
             }
-            MainMsg::PrivDone(probe, action, res) => {
+            MainMsg::ControlDone(probe, res) => {
                 self.refreshes.end_write(probe);
-                match res {
-                    Ok(()) => self.error = None,
-                    Err(e) => {
-                        crate::maintenance::logger::warn(&format!(
-                            "PrivDone({action}) failed: {e}"
-                        ));
-                        self.error = Some(t(&e));
-                    }
-                }
+                self.error = res.err().map(|e| t(&e));
                 self.refresh(ctx);
             }
             MainMsg::OpenUninstall => ctx.input().on_open_uninstall.call(()),
@@ -543,9 +528,7 @@ impl Component for MainWindow {
             | MainMsg::ToggleLidDc(_)
             | MainMsg::ToggleLidPowerOn(_)
             | MainMsg::ChargePreset(_)
-            | MainMsg::ChargePresetDone { .. }
             | MainMsg::ToggleChargeOnce(_)
-            | MainMsg::ChargeOnceDone(_)
             | MainMsg::ToggleChargeTurbo(_)
             | MainMsg::OpenBatteryReport
             | MainMsg::BatteryReportDone(_)
@@ -643,10 +626,7 @@ impl Component for MainWindow {
             | MainMsg::MetricsInterval(_)
             | MainMsg::OpenMetricsFolder
             | MainMsg::ClearMetricsHistory) => self.handle_metrics(m, ctx),
-            m @ (MainMsg::KeepAwakeChoice(_)
-            | MainMsg::ToggleKeepScreenOn(_)
-            | MainMsg::ToggleKeepAppsActive(_)
-            | MainMsg::ToggleRemoteMode(_)
+            m @ (MainMsg::KeepAwake(_)
             | MainMsg::ToggleClipboard(_)
             | MainMsg::ClipboardSize(_)
             | MainMsg::OpenClipboard
@@ -937,13 +917,27 @@ impl MainWindow {
         arg: &str,
         ctx: &ComponentContext<Self>,
     ) {
+        let arg_owned = arg.to_string();
+        self.run_control(probe, ctx, move || {
+            privileged::run_action(action, &arg_owned, true)
+        });
+    }
+
+    fn run_control(
+        &mut self,
+        probe: Probe,
+        ctx: &ComponentContext<Self>,
+        apply: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) {
         self.refreshes.begin_write(probe);
         self.error = None;
-        let arg_owned = arg.to_string();
         let done = ctx.completion();
-        std::thread::spawn(move || {
-            let res = privileged::run_action(action, &arg_owned, true);
-            let _ = done.complete(MainMsg::PrivDone(probe, action, res));
+        crate::reactor::controls::submit(move || {
+            let res = apply();
+            if let Err(e) = &res {
+                crate::maintenance::logger::warn(&format!("Control {probe:?} failed: {e}"));
+            }
+            let _ = done.complete(MainMsg::ControlDone(probe, res));
         });
     }
 

@@ -296,6 +296,7 @@ pub fn show_black_curtain() {
     std::thread::spawn(|| {
         run_black_curtain_window();
         BLACK_CURTAIN_ACTIVE.store(false, Ordering::SeqCst);
+        crate::reactor::notify_refresh();
     });
 }
 

@@ -4,7 +4,7 @@ use crate::maintenance::autostart;
 use crate::native::{registry, win32};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -30,7 +30,8 @@ static LAST_ICON_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 static LAST_TOOLTIP: Mutex<String> = Mutex::new(String::new());
 static NATIVE_HICON: Mutex<isize> = Mutex::new(0);
 
-pub enum TrayEntry {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TrayEntry {
     Item {
         key: String,
         label: String,
@@ -42,6 +43,58 @@ pub enum TrayEntry {
         items: Vec<TrayEntry>,
     },
     Separator(&'static str),
+}
+
+static MENU: OnceLock<TrayMenu> = OnceLock::new();
+
+struct TrayMenu {
+    entries: Arc<Mutex<Vec<TrayEntry>>>,
+    requests: mpsc::SyncSender<()>,
+}
+
+impl TrayMenu {
+    fn new(
+        collect: impl Fn() -> Vec<TrayEntry> + Send + 'static,
+        changed: impl Fn() + Send + 'static,
+    ) -> Self {
+        let mut initial = top_entries();
+        initial.push(TrayEntry::Separator("sep_bot"));
+        initial.push(item("exit", t("Exit"), false));
+        let entries = Arc::new(Mutex::new(initial));
+        let latest = entries.clone();
+        let (requests, rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            while rx.recv().is_ok() {
+                let next = collect();
+                let mut current = latest.lock().unwrap();
+                if *current != next {
+                    *current = next;
+                    drop(current);
+                    changed();
+                }
+            }
+        });
+        Self { entries, requests }
+    }
+
+    fn refresh(&self) {
+        let _ = self.requests.try_send(());
+    }
+
+    fn snapshot(&self) -> Vec<TrayEntry> {
+        self.entries.lock().unwrap().clone()
+    }
+}
+
+pub fn start(changed: impl Fn() + Send + 'static) {
+    MENU.get_or_init(|| TrayMenu::new(collect_entries, changed))
+        .refresh();
+}
+
+pub fn refresh() {
+    if let Some(menu) = MENU.get() {
+        menu.refresh();
+    }
 }
 
 pub fn init_taskbar_created_msg() {
@@ -162,7 +215,25 @@ fn push_placed(
     push_placed_with(item_placement(id), entry, main_target, more_target);
 }
 
-pub fn collect_entries() -> Vec<TrayEntry> {
+fn item(key: &str, label: String, checked: bool) -> TrayEntry {
+    TrayEntry::Item {
+        key: key.to_string(),
+        label,
+        checked,
+    }
+}
+
+fn top_entries() -> Vec<TrayEntry> {
+    let mut entries = Vec::new();
+    if !win32::is_elevated() {
+        entries.push(item("admin", t("Restart with admin rights"), false));
+        entries.push(TrayEntry::Separator("sep_admin"));
+    }
+    entries.push(item("settings", t("Settings"), false));
+    entries
+}
+
+fn collect_entries() -> Vec<TrayEntry> {
     let ka = keep_awake::snapshot();
     let chg_cur = registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Current")
         .or_else(|| registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen"));
@@ -180,18 +251,7 @@ pub fn collect_entries() -> Vec<TrayEntry> {
         .unwrap_or(120);
     let cur_hz = disp_state.info.as_ref().and_then(|i| i.current_hz);
 
-    let item = |key: &str, label: String, checked: bool| TrayEntry::Item {
-        key: key.to_string(),
-        label,
-        checked,
-    };
-
-    let mut entries = Vec::new();
-    if !win32::is_elevated() {
-        entries.push(item("admin", t("Restart with admin rights"), false));
-        entries.push(TrayEntry::Separator("sep_admin"));
-    }
-    entries.push(item("settings", t("Settings"), false));
+    let mut entries = top_entries();
 
     let mut groups: Vec<Vec<TrayEntry>> = Vec::new();
     let mut more_items: Vec<TrayEntry> = Vec::new();
@@ -706,7 +766,8 @@ fn convert_reactor_entries(entries: Vec<TrayEntry>) -> Vec<MenuItem> {
 }
 
 pub fn build_reactor_menu(on_cmd: Callback<Key>) -> Menu {
-    Menu::new(convert_reactor_entries(collect_entries()), on_cmd)
+    let entries = MENU.get().unwrap().snapshot();
+    Menu::new(convert_reactor_entries(entries), on_cmd)
 }
 
 pub fn sync_native_tray(hwnd: HWND, enabled: bool, icon_path: &Path, tooltip: &str) {
@@ -888,7 +949,9 @@ pub fn handle_tray_callback(hwnd: HWND, lparam: LPARAM) -> NativeTrayEvent {
     let (_, _, dark) = crate::state::read_appearance();
     apply_uxtheme_menu_mode(dark);
 
-    let entries = collect_entries();
+    let menu = MENU.get().unwrap();
+    let entries = menu.snapshot();
+    menu.refresh();
     let mut keys: Vec<String> = Vec::new();
     let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
         return NativeTrayEvent::None;
@@ -926,6 +989,47 @@ pub fn handle_tray_callback(hwnd: HWND, lparam: LPARAM) -> NativeTrayEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_device_read_never_blocks_the_menu_or_loses_a_later_refresh() {
+        use std::time::Duration;
+        let (begin, started) = mpsc::channel();
+        let (answer, responses) = mpsc::channel();
+        let (publish, changed) = mpsc::channel();
+        let timeout = Duration::from_secs(3);
+        let menu = TrayMenu::new(
+            move || {
+                begin.send(()).unwrap();
+                let checked = responses.recv_timeout(timeout).unwrap();
+                vec![item("fan_turbo", "Fan".into(), checked)]
+            },
+            move || publish.send(()).unwrap(),
+        );
+        menu.refresh();
+        started.recv_timeout(timeout).unwrap();
+        assert!(menu.snapshot().iter().any(|entry| matches!(
+            entry, TrayEntry::Item { key, .. } if key == "settings"
+        )));
+        answer.send(false).unwrap();
+        changed.recv_timeout(timeout).unwrap();
+        menu.refresh();
+        started.recv_timeout(timeout).unwrap();
+        for _ in 0..100 {
+            menu.refresh();
+            assert_eq!(menu.snapshot(), [item("fan_turbo", "Fan".into(), false)]);
+        }
+        answer.send(false).unwrap();
+        started.recv_timeout(timeout).unwrap();
+        assert!(changed.try_recv().is_err());
+        answer.send(true).unwrap();
+        changed.recv_timeout(timeout).unwrap();
+        assert_eq!(menu.snapshot(), [item("fan_turbo", "Fan".into(), true)]);
+        drop(menu);
+        assert_eq!(
+            started.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
 
     #[test]
     fn push_placed_routes_items_to_main_more_or_skips_hidden() {
