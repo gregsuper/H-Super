@@ -104,7 +104,9 @@ impl MainWindow {
             }
             MainMsg::PerfMode(val) => {
                 self.snap.performance.honor_mode = val.to_string();
-                self.run_priv_async(Probe::Controls, "performance-mode", val, ctx);
+                self.run_control(Probe::Controls, ctx, move || {
+                    privileged::run_action("performance-mode", val, true)
+                });
             }
             MainMsg::WinPowerMode(val) => {
                 self.run_control(Probe::Power, ctx, move || {
@@ -237,12 +239,9 @@ impl MainWindow {
             }
             MainMsg::ToggleFanFull(on) => {
                 self.snap.cooling.fan_full = on;
-                self.run_priv_async(
-                    Probe::Controls,
-                    "fan-full",
-                    if on { "true" } else { "false" },
-                    ctx,
-                );
+                self.run_control(Probe::Controls, ctx, move || {
+                    privileged::run_action("fan-full", if on { "true" } else { "false" }, true)
+                });
                 osd_window::post_popup(
                     osd_window::PopupIcon::Info,
                     t(if on { "Turbo fan on" } else { "Turbo fan off" }),
@@ -252,24 +251,18 @@ impl MainWindow {
             }
             MainMsg::ToggleFanClean(on) => {
                 self.snap.cooling.fan_clean_active = on;
-                self.run_priv_async(
-                    Probe::Controls,
-                    "fan-clean",
-                    if on { "true" } else { "false" },
-                    ctx,
-                );
+                self.run_control(Probe::Controls, ctx, move || {
+                    privileged::run_action("fan-clean", if on { "true" } else { "false" }, true)
+                });
             }
             MainMsg::ToggleCustomCurve(on) => {
                 self.snap.cooling.custom_curve_enabled = on;
                 if on {
                     self.snap.cooling.fan_full = false;
                 }
-                self.run_priv_async(
-                    Probe::Controls,
-                    "fan-custom",
-                    if on { "true" } else { "false" },
-                    ctx,
-                );
+                self.run_control(Probe::Controls, ctx, move || {
+                    privileged::run_action("fan-custom", if on { "true" } else { "false" }, true)
+                });
             }
             MainMsg::FanPreset(preset) => {
                 self.snap.cooling.curve_preset = preset.to_string();
@@ -280,7 +273,9 @@ impl MainWindow {
                     "cool" => crate::features::cooling::COOL_CURVE,
                     _ => crate::features::cooling::DEFAULT_CURVE,
                 };
-                self.run_priv_async(Probe::Controls, "fan-preset", preset, ctx);
+                self.run_control(Probe::Controls, ctx, move || {
+                    privileged::run_action("fan-preset", preset, true)
+                });
             }
             MainMsg::FanCurvePoint { idx, value } => {
                 if idx < 10 {
@@ -289,7 +284,9 @@ impl MainWindow {
                     self.snap.cooling.curve_cpu = crate::features::cooling::sanitize_curve(pts);
                     self.snap.cooling.curve_preset = "custom".to_string();
                     let arg = format!("{idx}:{value}");
-                    self.run_priv_async(Probe::Controls, "fan-point", &arg, ctx);
+                    self.run_control(Probe::Controls, ctx, move || {
+                        privileged::run_action("fan-point", &arg, true)
+                    });
                 }
             }
             MainMsg::RunFanDiagnostics => {
@@ -442,11 +439,15 @@ impl MainWindow {
             MainMsg::NvFpsLimit(fps) => {
                 self.snap.gpu_oc.fps_limit = fps;
                 let arg = fps.to_string();
-                self.run_priv_async(Probe::Graphics, "nv-fps-limit", &arg, ctx);
+                self.run_control(Probe::Graphics, ctx, move || {
+                    privileged::run_action("nv-fps-limit", &arg, true)
+                });
             }
             MainMsg::NvPowerMode(mode) => {
                 self.snap.gpu_oc.nv_power_mode = mode.to_string();
-                self.run_priv_async(Probe::Graphics, "nv-power-mode", mode, ctx);
+                self.run_control(Probe::Graphics, ctx, move || {
+                    privileged::run_action("nv-power-mode", mode, true)
+                });
             }
             MainMsg::ResetGpuDriver => {
                 if let Err(e) = win32::reset_gpu_driver() {

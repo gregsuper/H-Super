@@ -1,6 +1,17 @@
 use super::*;
 
 impl MainWindow {
+    fn run_priv_async(
+        &mut self,
+        action: &'static str,
+        arg: &'static str,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.run_control(Probe::System, ctx, move || {
+            privileged::run_action(action, arg, true)
+        });
+    }
+
     pub(super) fn handle_system_tools(&mut self, msg: MainMsg, ctx: &ComponentContext<Self>) {
         match msg {
             MainMsg::KeepAwake(command) => keep_awake::submit(command),
@@ -242,12 +253,7 @@ impl MainWindow {
             }
             MainMsg::ToggleTouchpadEnabled(on) => {
                 self.snap.touchpad_enabled = on;
-                self.run_priv_async(
-                    Probe::System,
-                    "touchpad-enabled",
-                    if on { "true" } else { "false" },
-                    ctx,
-                );
+                self.run_priv_async("touchpad-enabled", if on { "true" } else { "false" }, ctx);
                 osd_window::post_popup(
                     if on {
                         osd_window::PopupIcon::Touchpad
@@ -270,12 +276,7 @@ impl MainWindow {
             }
             MainMsg::ToggleWifi(on) => {
                 self.snap.wifi_enabled = Some(on);
-                self.run_priv_async(
-                    Probe::System,
-                    "wifi-enabled",
-                    if on { "true" } else { "false" },
-                    ctx,
-                );
+                self.run_priv_async("wifi-enabled", if on { "true" } else { "false" }, ctx);
                 osd_window::post_popup(
                     if on {
                         osd_window::PopupIcon::Wifi
@@ -334,12 +335,7 @@ impl MainWindow {
                 ));
             }
             MainMsg::ToggleStartup(on) => {
-                self.run_priv_async(
-                    Probe::System,
-                    "startup-enabled",
-                    if on { "true" } else { "false" },
-                    ctx,
-                );
+                self.run_priv_async("startup-enabled", if on { "true" } else { "false" }, ctx);
             }
             MainMsg::ToggleOsdEnabled(on) => {
                 let _ =
@@ -348,12 +344,7 @@ impl MainWindow {
             }
             MainMsg::ToggleVbs(on) => {
                 self.snap.vbs_enabled = on;
-                self.run_priv_async(
-                    Probe::System,
-                    "vbs-enabled",
-                    if on { "true" } else { "false" },
-                    ctx,
-                );
+                self.run_priv_async("vbs-enabled", if on { "true" } else { "false" }, ctx);
                 self.info = Some(t(
                     "Restart Windows for Core Isolation (VBS) changes to take effect.",
                 ));
@@ -368,21 +359,11 @@ impl MainWindow {
             }
             MainMsg::ToggleOemServices(on) => {
                 self.snap.oem_services_active = on;
-                self.run_priv_async(
-                    Probe::System,
-                    "oem-services",
-                    if on { "true" } else { "false" },
-                    ctx,
-                );
+                self.run_priv_async("oem-services", if on { "true" } else { "false" }, ctx);
             }
             MainMsg::ToggleQaxServices(on) => {
                 self.snap.qax_services_running = on;
-                self.run_priv_async(
-                    Probe::System,
-                    "qianxin-services",
-                    if on { "true" } else { "false" },
-                    ctx,
-                );
+                self.run_priv_async("qianxin-services", if on { "true" } else { "false" }, ctx);
             }
             MainMsg::BackupSettings => {
                 let title = t("Back up settings");

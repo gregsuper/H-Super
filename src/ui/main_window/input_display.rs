@@ -17,13 +17,17 @@ impl MainWindow {
         match msg {
             MainMsg::KbLight(val) => {
                 self.snap.keyboard.current = Some(val.to_string());
-                self.run_priv_async(Probe::Controls, "keyboard-light", val, ctx);
+                self.run_control(Probe::Controls, ctx, move || {
+                    privileged::run_action("keyboard-light", val, true)
+                });
             }
             MainMsg::KbTimeout(val) => {
                 if let Ok(secs) = val.parse::<u16>() {
                     self.snap.keyboard.idle_seconds = Some(secs);
                 }
-                self.run_priv_async(Probe::Controls, "keyboard-light-timeout", val, ctx);
+                self.run_control(Probe::Controls, ctx, move || {
+                    privileged::run_action("keyboard-light-timeout", val, true)
+                });
             }
             MainMsg::ToggleKbSchedule(on) => {
                 self.snap.keyboard.schedule_enabled = on;
@@ -57,7 +61,9 @@ impl MainWindow {
             }
             MainMsg::FnMode(val) => {
                 self.snap.keyboard.fn_mode = Some(val.to_string());
-                self.run_priv_async(Probe::Controls, "fn-mode", val, ctx);
+                self.run_control(Probe::Controls, ctx, move || {
+                    privileged::run_action("fn-mode", val, true)
+                });
             }
             MainMsg::WinLockMode(mode) => {
                 if let Err(e) = crate::features::win_key_lock::set_mode(mode, false) {
@@ -206,12 +212,13 @@ impl MainWindow {
                 }
             }
             MainMsg::SetSpatialAudio(spatial) => {
-                self.run_priv_async(
-                    Probe::Audio,
-                    "spatial-audio",
-                    if spatial { "true" } else { "false" },
-                    ctx,
-                );
+                self.run_control(Probe::Audio, ctx, move || {
+                    privileged::run_action(
+                        "spatial-audio",
+                        if spatial { "true" } else { "false" },
+                        true,
+                    )
+                });
             }
             MainMsg::SetAudioOutput(id) => {
                 if let Err(e) = crate::features::audio::set_default_output(&id) {

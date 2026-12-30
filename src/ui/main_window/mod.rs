@@ -910,19 +910,6 @@ impl MainWindow {
         }
     }
 
-    fn run_priv_async(
-        &mut self,
-        probe: Probe,
-        action: &'static str,
-        arg: &str,
-        ctx: &ComponentContext<Self>,
-    ) {
-        let arg_owned = arg.to_string();
-        self.run_control(probe, ctx, move || {
-            privileged::run_action(action, &arg_owned, true)
-        });
-    }
-
     fn run_control(
         &mut self,
         probe: Probe,
