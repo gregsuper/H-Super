@@ -434,12 +434,10 @@ pub fn parse_saved_service_state(entry: &str) -> Option<SavedServiceState<'_>> {
     }
 }
 
-pub fn parse_saved_service_entry(entry: &str) -> Option<(&str, &'static str)> {
-    parse_saved_service_state(entry).map(|s| (s.name, s.start_mode))
-}
+pub mod qax;
 
 pub fn is_security_services_installed() -> bool {
-    ["QAXDefender.SDK", "QaxEngManager"].iter().any(|name| {
+    qax::NAMES.iter().any(|name| {
         registry::read_hklm_dword(
             &format!(r"SYSTEM\CurrentControlSet\Services\{name}"),
             "Start",
@@ -447,84 +445,36 @@ pub fn is_security_services_installed() -> bool {
         .is_some()
     })
 }
-
 pub fn is_security_services_running() -> bool {
-    let procs = crate::native::win32::list_running_process_names();
-    procs.iter().any(|p| {
-        matches!(
-            p.as_str(),
-            "qaxdefender.exe" | "qaxdefenderhelper.exe" | "qaxengmanager.exe" | "baehelper.exe"
-        )
-    })
+    qax::NAMES
+        .iter()
+        .any(|name| qax::running(name) == Some(true))
 }
 
-pub fn set_security_services_enabled(enabled: bool) -> Result<(), String> {
-    let names = ["QAXDefender.SDK", "QaxEngManager"];
+pub fn set_security_services_enabled(enabled: bool) -> Result<(), qax::Error> {
     if enabled {
-        let Some(saved) =
-            registry::read_hkcu_string(registry::H_SUPER_KEY, "Setup.DisabledQaxServices")
-        else {
-            return Ok(());
-        };
-        for entry in saved.split(';') {
-            if let Some((svc, mode)) = parse_saved_service_entry(entry) {
-                let _ = std::process::Command::new("sc.exe")
-                    .args(["config", svc, "start=", mode])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output();
-                if mode != "disabled" {
-                    let _ = std::process::Command::new("sc.exe")
-                        .args(["start", svc])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .output();
-                }
-            }
-        }
-        let _ =
-            registry::write_hkcu_string(registry::H_SUPER_KEY, "Setup.DisabledQaxServices", None);
-        install_log("Re-enabled QiAnXin security services");
-        return Ok(());
+        return qax::restore();
     }
 
-    let mut saved_entries = Vec::new();
-    for svc in names {
-        let key = format!(r"SYSTEM\CurrentControlSet\Services\{svc}");
-        if let Some(start_val) = registry::read_hklm_dword(&key, "Start") {
-            let delayed = registry::read_hklm_dword(&key, "DelayedAutostart").unwrap_or(0) != 0;
-            saved_entries.push(format!("{svc}={start_val}:{}", if delayed { 1 } else { 0 }));
-            let _ = std::process::Command::new("sc.exe")
-                .args(["config", svc, "start=", "disabled"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            let _ = std::process::Command::new("sc.exe")
-                .args(["stop", svc])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
+    let names = qax::save()?;
+    for &svc in &names {
+        let config = std::process::Command::new("sc.exe")
+            .args(["config", svc, "start=", "disabled"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let stop = std::process::Command::new("sc.exe")
+            .args(["stop", svc])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        for (action, result) in [("startup", config), ("stop", stop)] {
+            match result {
+                Ok(out) if out.status.success() => (),
+                Ok(out) => install_log(&format!("{svc} {action}: {}", out.status)),
+                Err(error) => install_log(&format!("{svc} {action}: {error}")),
+            }
         }
     }
-    if !saved_entries.is_empty() {
-        let existing =
-            registry::read_hkcu_string(registry::H_SUPER_KEY, "Setup.DisabledQaxServices");
-        let merged = merge_saved_service_entries(existing.as_deref(), &saved_entries.join(";"));
-        let _ = registry::write_hkcu_string(
-            registry::H_SUPER_KEY,
-            "Setup.DisabledQaxServices",
-            Some(&merged),
-        );
-    }
-    let ps = r#"
-        Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            $_.ProcessName -match '(?i)^(qaxdefender|QAXDefenderHelper|QaxEngManager|BaeHelper|QesSelfProtectRules|trantorAgent|logagent)$'
-        } | ForEach-Object {
-            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue;
-        };
-    "#;
-    let _ = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    install_log("Stopped and disabled QiAnXin security services");
-    Ok(())
+    qax::check_result(&names)
 }
 
 pub fn is_oem_services_active() -> bool {
@@ -595,6 +545,26 @@ where
         }
     }
     Ok(())
+}
+
+fn restore_services(saved: &str) -> Vec<String> {
+    restore_services_with(
+        saved,
+        |svc, mode| {
+            std::process::Command::new("sc.exe")
+                .args(["config", svc, "start=", mode])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        },
+        |svc| {
+            std::process::Command::new("sc.exe")
+                .args(["start", svc])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .is_ok_and(|o| o.status.success() || o.status.code() == Some(1056))
+        },
+    )
 }
 
 fn restore_services_with<FCfg, FStart>(
@@ -672,23 +642,7 @@ fn set_osd_server_enabled(enabled: bool) -> Result<(), String> {
         // Restore ONLY previously captured OEM services, scheduled tasks, and Run entries;
         // retain any entry whose restore failed so rollback state is never lost silently.
         if let Some(saved) = read_oem_snapshot_key("Setup.DisabledOemServices") {
-            let failed = restore_services_with(
-                &saved,
-                |svc, mode| {
-                    std::process::Command::new("sc.exe")
-                        .args(["config", svc, "start=", mode])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .output()
-                        .is_ok_and(|o| o.status.success())
-                },
-                |svc| {
-                    std::process::Command::new("sc.exe")
-                        .args(["start", svc])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .output()
-                        .is_ok_and(|o| o.status.success() || o.status.code() == Some(1056))
-                },
-            );
+            let failed = restore_services(&saved);
             if failed.is_empty() {
                 clear_oem_snapshot_key("Setup.DisabledOemServices")?;
             } else {
@@ -1160,6 +1114,9 @@ fn remove_after_restore<G>(
 }
 
 fn finish_uninstall(keep_settings: bool, reset_charge_limit: bool) -> Result<(), String> {
+    if !keep_settings {
+        qax::preserve_legacy_snapshot().map_err(|error| error.message())?;
+    }
     crate::features::keyboard_light::restore_for_uninstall()?;
     if reset_charge_limit {
         charge_limit::apply_preset("Off")?;
@@ -1535,27 +1492,19 @@ mod tests {
 
     #[test]
     fn parses_saved_oem_service_start_states() {
-        assert_eq!(
-            parse_saved_service_entry("MBAMainService=2:0"),
-            Some(("MBAMainService", "auto"))
-        );
-        assert_eq!(
-            parse_saved_service_entry("GuardService=2:1"),
-            Some(("GuardService", "delayed-auto"))
-        );
-        assert_eq!(
-            parse_saved_service_entry("HnUpdateService=3:0"),
-            Some(("HnUpdateService", "demand"))
-        );
-        assert_eq!(
-            parse_saved_service_entry("OldDisabled=4:0"),
-            Some(("OldDisabled", "disabled"))
-        );
-        assert_eq!(
-            parse_saved_service_entry("OSDServer"),
-            Some(("OSDServer", "auto"))
-        );
-        assert_eq!(parse_saved_service_entry("   "), None);
+        for (entry, mode, was_running) in [
+            ("MBAMainService=2:0", "auto", true),
+            ("GuardService=2:1", "delayed-auto", true),
+            ("HnUpdateService=3:0", "demand", false),
+            ("OldDisabled=4:0", "disabled", false),
+            ("OSDServer", "auto", true),
+        ] {
+            let state = parse_saved_service_state(entry).unwrap();
+            assert_eq!(state.start_mode, mode);
+            assert_eq!(state.was_running, was_running);
+            assert_eq!(state.name, entry.split('=').next().unwrap());
+        }
+        assert_eq!(parse_saved_service_state("   "), None);
     }
 
     #[test]

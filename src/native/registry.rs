@@ -269,7 +269,7 @@ pub fn try_read_hkcu_string(subkey: &str, name: &str) -> Result<Option<String>, 
     query_string(HKEY_CURRENT_USER, subkey, name)
 }
 
-fn query_string(root: HKEY, subkey: &str, name: &str) -> Result<Option<String>, String> {
+pub(crate) fn query_string(root: HKEY, subkey: &str, name: &str) -> Result<Option<String>, String> {
     let Some(hkey) = open_for_query(root, subkey)? else {
         return Ok(None);
     };

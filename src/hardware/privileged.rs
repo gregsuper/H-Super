@@ -1,10 +1,47 @@
 use crate::features::{charge_limit, devices, drivers, fn_lock, keyboard_light, performance_mode};
+use crate::maintenance::installer::qax;
 use crate::native::registry::{self, H_SUPER_KEY};
 use crate::native::win32;
 
 // Preserve the existing --set-gpu-mode CLI contract. Only the internal
 // helper uses ERROR_SUCCESS_REBOOT_REQUIRED to report the actual BIOS change.
 pub const GPU_REBOOT_REQUIRED: u32 = 3010;
+
+#[derive(Debug)]
+pub enum ActionError {
+    Detail(String),
+    Service(qax::Error),
+}
+
+impl From<String> for ActionError {
+    fn from(detail: String) -> Self {
+        Self::Detail(detail)
+    }
+}
+
+impl ActionError {
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::Detail(_) => 1,
+            Self::Service(error) => *error as i32,
+        }
+    }
+
+    fn from_exit_code(action: &str, code: u32) -> Self {
+        match action {
+            "qianxin-services" => qax::Error::from_code(code).map(Self::Service),
+            _ => None,
+        }
+        .unwrap_or_else(|| Self::Detail(format!("Elevated helper exited with code {code}")))
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Detail(detail) => detail,
+            Self::Service(error) => error.message(),
+        }
+    }
+}
 
 fn gpu_result(code: u32) -> Result<bool, String> {
     match code {
@@ -33,8 +70,7 @@ pub fn run_action(name: &str, value: &str, allow_uac: bool) -> Result<(), String
     if win32::is_elevated() {
         // run_local already persists the true resulting hardware state (e.g. fallback to Dim
         // if BIOS refuses Auto keyboard light). Do not overwrite it with the raw requested value.
-        run_local(name, value)?;
-        return Ok(());
+        return run_local(name, value).map_err(|error| error.message().to_owned());
     }
     if !allow_uac {
         return Err("Administrator rights are required".into());
@@ -45,7 +81,9 @@ pub fn run_action(name: &str, value: &str, allow_uac: bool) -> Result<(), String
         persist_user_state(name, value);
         Ok(())
     } else {
-        Err(format!("Elevated helper exited with code {exit_code}"))
+        Err(ActionError::from_exit_code(name, exit_code)
+            .message()
+            .to_owned())
     }
 }
 
@@ -118,7 +156,7 @@ fn persist_user_state(name: &str, value: &str) {
     }
 }
 
-pub fn run_local(name: &str, value: &str) -> Result<(), String> {
+pub fn run_local(name: &str, value: &str) -> Result<(), ActionError> {
     match name {
         "charge-limit" => charge_limit::apply_preset(value),
         "charge-turbo" => charge_limit::set_charge_turbo(parse_bool(value)?),
@@ -130,7 +168,10 @@ pub fn run_local(name: &str, value: &str) -> Result<(), String> {
             crate::maintenance::installer::set_oem_services_enabled(parse_bool(value)?)
         }
         "qianxin-services" => {
-            crate::maintenance::installer::set_security_services_enabled(parse_bool(value)?)
+            return crate::maintenance::installer::set_security_services_enabled(parse_bool(
+                value,
+            )?)
+            .map_err(ActionError::Service);
         }
         "cpu-turbo" => crate::features::power_tuning::set_turbo_mode(value),
         "sleep-hibernate" => {
@@ -189,7 +230,7 @@ pub fn run_local(name: &str, value: &str) -> Result<(), String> {
         "gpu-power" => {
             let parts: Vec<&str> = value.split(',').collect();
             if parts.len() != 3 {
-                return Err(format!("Invalid gpu-power format: {value}"));
+                return Err(format!("Invalid gpu-power format: {value}").into());
             }
             let tgp: u32 = parts[0]
                 .parse()
@@ -218,6 +259,7 @@ pub fn run_local(name: &str, value: &str) -> Result<(), String> {
         }
         _ => Err(format!("Unknown privileged action: {name}")),
     }
+    .map_err(ActionError::Detail)
 }
 
 fn parse_bool(s: &str) -> Result<bool, String> {
@@ -249,6 +291,23 @@ mod tests {
         }
         for invalid in ["", "yes", "no", "2"] {
             assert!(parse_bool(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn elevated_errors_preserve_the_interactive_diagnostic() {
+        use qax::Error::*;
+        for error in [Unavailable, StartupUnknown, StillActive, NotRestored] {
+            let local = ActionError::Service(error);
+            let code = local.exit_code() as u32;
+            let remote = ActionError::from_exit_code("qianxin-services", code);
+            assert!(matches!(
+                ActionError::from_exit_code("battery-saver", code),
+                ActionError::Detail(_)
+            ));
+            assert!(matches!(remote, ActionError::Service(value) if value == error));
+            assert_eq!(remote.message(), local.message());
+            assert_eq!(ActionError::Detail(local.message().into()).exit_code(), 1);
         }
     }
 
