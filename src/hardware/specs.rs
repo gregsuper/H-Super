@@ -1,7 +1,7 @@
 use crate::native::{registry, win32};
 use serde::Serialize;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineSpecs {
     pub laptop_name: String,

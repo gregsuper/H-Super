@@ -1,5 +1,6 @@
 use crate::features::{charge_limit, keyboard_light, performance_mode};
 use crate::hardware::bios;
+use crate::native::registry::{self, H_SUPER_KEY};
 use crate::native::win32;
 use serde::Serialize;
 
@@ -36,7 +37,7 @@ pub fn decode_fan(reply: &[u8]) -> (Option<u16>, Option<u16>) {
     (actual, target)
 }
 
-fn read_fan(index: u8) -> (Option<u16>, Option<u16>) {
+pub fn read_fan(index: u8) -> (Option<u16>, Option<u16>) {
     bios::try_run(bios::command(0x02, 0x08, &[index]))
         .map(|r| decode_fan(&r))
         .unwrap_or((None, None))
@@ -56,7 +57,7 @@ pub fn decode_charger_watts(reply: &[u8]) -> Option<u16> {
         })
 }
 
-fn read_charger_watts() -> Option<u16> {
+pub fn read_charger_watts() -> Option<u16> {
     if !win32::get_power_state().plugged_in {
         return None;
     }
@@ -71,78 +72,135 @@ fn read_charger_watts() -> Option<u16> {
     best
 }
 
-pub fn read_all() -> SensorSnapshot {
-    let elevated = win32::is_elevated();
-    let dgpu_state = win32::read_dgpu_power_state();
-    let dgpu_power_state = dgpu_state.as_str().to_string();
-    let gpu_tel = if dgpu_state == win32::DgpuPowerState::Active {
+pub fn read_cpu_temp() -> Option<u8> {
+    read_temperature(CPU_ZONE).filter(|&t| t > 0 && t < 125)
+}
+
+pub fn read_gpu() -> (win32::DgpuPowerState, win32::NvidiaGpuTelemetry) {
+    let state = win32::read_dgpu_power_state();
+    let telemetry = if state == win32::DgpuPowerState::Active {
         win32::read_nvidia_gpu_telemetry()
     } else {
         win32::NvidiaGpuTelemetry::default()
     };
-    let gpu_temp_c = gpu_tel.temp_c;
-    let cpu_load_pct = win32::read_cpu_load_percent();
-    if !elevated {
-        return SensorSnapshot {
-            elevated,
-            cpu_load_pct,
-            gpu_temp_c,
-            gpu_power_w: gpu_tel.power_w,
-            gpu_clock_mhz: gpu_tel.clock_mhz,
-            gpu_util_pct: gpu_tel.util_pct,
-            dgpu_power_state,
-            ..Default::default()
-        };
-    }
+    (state, telemetry)
+}
 
-    let (fan1_rpm, fan1_target_rpm) = read_fan(0);
-    let (fan2_rpm, fan2_target_rpm) = read_fan(1);
-    let (charge_start, charge_end) = charge_limit::read_ec_window();
-    let light = keyboard_light::read_effective_mode();
-    let perf = performance_mode::sync_from_bios();
+pub struct ControlSample {
+    charge: (Option<u8>, Option<u8>),
+    light: Option<String>,
+    performance: Result<Option<&'static str>, bios::BiosError>,
+    previous_charge: Option<String>,
+    previous_light: Option<String>,
+    previous_performance: String,
+}
 
-    if let Some(ref l) = light {
-        let _ = crate::native::registry::write_hkcu_string(
-            crate::native::registry::H_SUPER_KEY,
-            "Light.Current",
-            Some(l),
-        );
-    }
-    if let (Some(s), Some(e)) = (charge_start, charge_end) {
-        if let Some(preset) = charge_limit::from_range(s, e) {
-            let _ = crate::native::registry::write_hkcu_string(
-                crate::native::registry::H_SUPER_KEY,
-                "Charge.Current",
-                Some(preset),
-            );
+impl ControlSample {
+    pub fn read() -> Self {
+        Self {
+            previous_charge: registry::read_hkcu_string(H_SUPER_KEY, "Charge.Current"),
+            previous_light: registry::read_hkcu_string(H_SUPER_KEY, "Light.Current"),
+            previous_performance: performance_mode::current_stored_state(),
+            charge: charge_limit::read_ec_window(),
+            light: keyboard_light::read_effective_mode(),
+            performance: performance_mode::read_from_bios(),
         }
     }
 
-    SensorSnapshot {
-        elevated,
-        fan1_rpm,
-        fan2_rpm,
-        fan1_target_rpm,
-        fan2_target_rpm,
-        cpu_temp_c: read_temperature(CPU_ZONE).filter(|&t| t > 0 && t < 125),
-        cpu_load_pct,
-        battery_temp_c: read_temperature(BATTERY_ZONE).filter(|&t| t > 0 && t < 125),
-        gpu_temp_c,
-        gpu_power_w: gpu_tel.power_w,
-        gpu_clock_mhz: gpu_tel.clock_mhz,
-        gpu_util_pct: gpu_tel.util_pct,
-        dgpu_power_state,
-        keyboard_light: light,
-        charge_start,
-        charge_end,
-        performance_mode: perf,
-        charger_watts: read_charger_watts(),
+    // A hotkey, profile or schedule can change a control during the firmware reads.
+    pub fn publish(&self) {
+        let mut changed = false;
+        let mut publish = |key, before: &Option<String>, observed: Option<&str>| {
+            if observed.is_some()
+                && observed != before.as_deref()
+                && registry::read_hkcu_string(H_SUPER_KEY, key) == *before
+            {
+                changed |= registry::write_hkcu_string(H_SUPER_KEY, key, observed).is_ok();
+            }
+        };
+        if let (Some(start), Some(end)) = self.charge {
+            publish(
+                "Charge.Current",
+                &self.previous_charge,
+                charge_limit::from_range(start, end),
+            );
+        }
+        publish("Light.Current", &self.previous_light, self.light.as_deref());
+        if self.previous_performance == performance_mode::current_stored_state() {
+            performance_mode::publish_bios_mode(&self.performance);
+            changed |=
+                matches!(self.performance, Ok(Some(mode)) if mode != self.previous_performance);
+        }
+        if changed {
+            crate::ui::tray_menu::refresh();
+        }
     }
 }
 
+impl SensorSnapshot {
+    pub fn update_gpu(&mut self, state: win32::DgpuPowerState, gpu: win32::NvidiaGpuTelemetry) {
+        if state == win32::DgpuPowerState::Unknown && !self.dgpu_power_state.is_empty() {
+            return;
+        }
+        self.dgpu_power_state = state.as_str().to_string();
+        if state == win32::DgpuPowerState::Active {
+            self.gpu_temp_c = gpu.temp_c.or(self.gpu_temp_c);
+            self.gpu_power_w = gpu.power_w.or(self.gpu_power_w);
+            self.gpu_clock_mhz = gpu.clock_mhz.or(self.gpu_clock_mhz);
+            self.gpu_util_pct = gpu.util_pct.or(self.gpu_util_pct);
+        } else {
+            self.gpu_temp_c = None;
+            self.gpu_power_w = None;
+            self.gpu_clock_mhz = None;
+            self.gpu_util_pct = None;
+        }
+    }
+}
+
+pub fn read_all() -> SensorSnapshot {
+    let (state, gpu) = read_gpu();
+    let mut result = SensorSnapshot {
+        elevated: win32::is_elevated(),
+        cpu_load_pct: win32::read_cpu_load_percent(),
+        ..Default::default()
+    };
+    result.update_gpu(state, gpu);
+    if result.elevated {
+        (result.fan1_rpm, result.fan1_target_rpm) = read_fan(0);
+        (result.fan2_rpm, result.fan2_target_rpm) = read_fan(1);
+        let controls = ControlSample::read();
+        controls.publish();
+        (result.charge_start, result.charge_end) = controls.charge;
+        result.keyboard_light = controls.light;
+        result.performance_mode = controls.performance.ok().flatten().map(str::to_string);
+        result.cpu_temp_c = read_cpu_temp();
+        result.battery_temp_c = read_temperature(BATTERY_ZONE).filter(|&t| t > 0 && t < 125);
+        result.charger_watts = read_charger_watts();
+    }
+    result
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_read_errors_retain_last_temperature_but_sleep_clears_it() {
+        use win32::{DgpuPowerState, NvidiaGpuTelemetry};
+        let mut sensors = SensorSnapshot::default();
+        sensors.update_gpu(
+            DgpuPowerState::Active,
+            NvidiaGpuTelemetry {
+                temp_c: Some(42),
+                ..Default::default()
+            },
+        );
+        sensors.update_gpu(DgpuPowerState::Active, NvidiaGpuTelemetry::default());
+        sensors.update_gpu(DgpuPowerState::Unknown, NvidiaGpuTelemetry::default());
+        assert_eq!(sensors.gpu_temp_c, Some(42));
+        sensors.update_gpu(DgpuPowerState::Sleeping, NvidiaGpuTelemetry::default());
+        assert_eq!(sensors.gpu_temp_c, None);
+        assert_eq!(sensors.dgpu_power_state, "sleeping");
+    }
 
     #[test]
     fn decodes_plausible_fan_rpm_and_filters_garbage() {

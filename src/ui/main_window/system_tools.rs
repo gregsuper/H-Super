@@ -1,50 +1,20 @@
 use super::*;
 
 impl MainWindow {
+    fn run_priv_async(
+        &mut self,
+        action: &'static str,
+        arg: &'static str,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.run_control(Probe::System, ctx, move || {
+            privileged::run_action(action, arg, true)
+        });
+    }
+
     pub(super) fn handle_system_tools(&mut self, msg: MainMsg, ctx: &ComponentContext<Self>) {
         match msg {
-            MainMsg::KeepAwakeChoice(idx) => {
-                match idx {
-                    0 => keep_awake::stop(),
-                    1 => {
-                        keep_awake::stop();
-                        let _ = keep_awake::start(Some(30));
-                    }
-                    2 => {
-                        keep_awake::stop();
-                        let _ = keep_awake::start(Some(60));
-                    }
-                    3 => {
-                        keep_awake::stop();
-                        let _ = keep_awake::start(Some(120));
-                    }
-                    4 => {
-                        keep_awake::stop();
-                        let _ = keep_awake::start(Some(240));
-                    }
-                    _ => {
-                        keep_awake::stop();
-                        let _ = keep_awake::start(None);
-                    }
-                }
-                self.refresh(ctx);
-            }
-            MainMsg::ToggleKeepScreenOn(on) => {
-                let _ = keep_awake::set_keep_screen_on(on);
-                self.refresh(ctx);
-            }
-            MainMsg::ToggleKeepAppsActive(on) => {
-                let _ = keep_awake::set_keep_apps_active(on);
-                self.refresh(ctx);
-            }
-            MainMsg::ToggleRemoteMode(on) => {
-                if on {
-                    let _ = keep_awake::start_remote_mode();
-                } else {
-                    keep_awake::stop();
-                }
-                self.refresh(ctx);
-            }
+            MainMsg::KeepAwake(command) => keep_awake::submit(command),
             MainMsg::ToggleClipboard(on) => {
                 let _ = clipboard::set_enabled(on);
                 self.refresh(ctx);
@@ -223,21 +193,28 @@ impl MainWindow {
                 let _ = win32::open_shell_target(&path);
             }
             MainMsg::ToggleTouchscreen(on) => {
-                self.run_priv("touchscreen-off", if !on { "true" } else { "false" }, ctx);
-                osd_window::post_popup(
-                    if on {
-                        osd_window::PopupIcon::Touchpad
-                    } else {
-                        osd_window::PopupIcon::TouchpadOff
-                    },
-                    t(if on {
-                        "Touchscreen on"
-                    } else {
-                        "Touchscreen off"
-                    }),
-                    None,
-                    None,
-                );
+                self.run_control(Probe::Touchscreen, ctx, move || {
+                    privileged::run_action(
+                        "touchscreen-off",
+                        if !on { "true" } else { "false" },
+                        true,
+                    )?;
+                    osd_window::post_popup(
+                        if on {
+                            osd_window::PopupIcon::Touchpad
+                        } else {
+                            osd_window::PopupIcon::TouchpadOff
+                        },
+                        t(if on {
+                            "Touchscreen on"
+                        } else {
+                            "Touchscreen off"
+                        }),
+                        None,
+                        None,
+                    );
+                    Ok(())
+                })
             }
             MainMsg::ToggleCamera(on) => {
                 self.run_priv("camera-off", if !on { "true" } else { "false" }, ctx);
@@ -292,7 +269,7 @@ impl MainWindow {
                 match devices::set_touchpad_disable_with_mouse(disable_with_mouse) {
                     Ok(()) => {
                         self.snap.touchpad_disable_with_mouse = disable_with_mouse;
-                        self.snap.touchpad_enabled = devices::is_touchpad_enabled();
+                        self.refresh(ctx);
                     }
                     Err(e) => self.error = Some(e),
                 }
@@ -344,24 +321,21 @@ impl MainWindow {
             MainMsg::DisableAllBackground => {
                 let _ = crate::features::clipboard::set_enabled(false);
                 let _ = crate::features::app_profiles::set_enabled(false);
-                schedule::set_enabled(false);
-                let _ = crate::features::keyboard_light::set_off_on_lock(false);
-                let _ = crate::features::keyboard_light::set_off_on_low_battery(false);
+                self.run_control(Probe::Controls, ctx, || {
+                    schedule::set_enabled(false);
+                    let lock = crate::features::keyboard_light::set_off_on_lock(false);
+                    lock.and(crate::features::keyboard_light::set_off_on_low_battery(
+                        false,
+                    ))
+                });
                 let _ = crate::features::power_tuning::set_auto_saver(false, false, 0);
-                let _ = display::set_auto_rate(false);
-                self.error = None;
+                self.run_control(Probe::Panel, ctx, || display::set_auto_rate(false));
                 self.info = Some(t(
                     "All background triggers disabled. Hardware settings stay manual.",
                 ));
-                self.refresh(ctx);
             }
             MainMsg::ToggleStartup(on) => {
-                if win32::is_elevated() {
-                    let _ = autostart::set_enabled(on);
-                    self.refresh(ctx);
-                } else {
-                    self.run_priv("startup-enabled", if on { "true" } else { "false" }, ctx);
-                }
+                self.run_priv_async("startup-enabled", if on { "true" } else { "false" }, ctx);
             }
             MainMsg::ToggleOsdEnabled(on) => {
                 let _ =
@@ -417,17 +391,32 @@ impl MainWindow {
             }
             MainMsg::RestoreSettingsPicked(path_opt) => {
                 if let Some(p) = path_opt {
-                    match backup::import_from(std::path::Path::new(&p)) {
-                        Ok(n) => {
-                            self.info = Some(format!("{} ({n})", t("Restore settings")));
-                            self.refresh(ctx);
-                        }
-                        Err(e) => self.error = Some(e),
-                    }
+                    self.error = None;
+                    self.info = None;
+                    self.refreshes.begin_write(Probe::Controls);
+                    let done = ctx.completion();
+                    crate::reactor::controls::submit(move || {
+                        let result = backup::import_from(std::path::Path::new(&p));
+                        let _ = done.complete(MainMsg::SettingsRestored(result));
+                    });
                 }
             }
+            MainMsg::SettingsRestored(result) => {
+                self.refreshes.end_write(Probe::Controls);
+                match result {
+                    Ok(n) => self.info = Some(format!("{} ({n})", t("Restore settings"))),
+                    Err(e) => self.error = Some(e),
+                }
+                self.refreshes.settings_restored();
+                self.refresh(ctx);
+            }
             MainMsg::CopyDiagnostics => {
-                let diag = build_diagnostics();
+                let done = ctx.completion();
+                std::thread::spawn(move || {
+                    let _ = done.complete(MainMsg::DiagnosticsReady(build_diagnostics()));
+                });
+            }
+            MainMsg::DiagnosticsReady(diag) => {
                 if let Err(e) = clipboard::copy_raw_text(&diag) {
                     self.error = Some(e);
                 } else {
@@ -506,6 +495,7 @@ impl MainWindow {
     }
 
     pub(super) fn render_keep_awake(&self, ctx: &mut ViewContext<Self>, c: UiColors) -> Vec<View> {
+        use keep_awake::Command;
         let ka = &self.snap.keep_awake;
         let remote = ka.remote_mode;
         let awake = ka.active;
@@ -516,42 +506,42 @@ impl MainWindow {
                 Some(&t("The laptop sleeps as Windows' power settings say.")),
                 !awake,
                 c,
-                ctx.message(MainMsg::KeepAwakeChoice(0)),
+                ctx.message(MainMsg::KeepAwake(Command::Off)),
             ),
             choice_row(
                 &t("30 minutes"),
                 None,
                 awake && !remote && ka.chosen_minutes == Some(30),
                 c,
-                ctx.message(MainMsg::KeepAwakeChoice(1)),
+                ctx.message(MainMsg::KeepAwake(Command::Start(Some(30)))),
             ),
             choice_row(
                 &t("1 hour"),
                 None,
                 awake && !remote && ka.chosen_minutes == Some(60),
                 c,
-                ctx.message(MainMsg::KeepAwakeChoice(2)),
+                ctx.message(MainMsg::KeepAwake(Command::Start(Some(60)))),
             ),
             choice_row(
                 &t("2 hours"),
                 None,
                 awake && !remote && ka.chosen_minutes == Some(120),
                 c,
-                ctx.message(MainMsg::KeepAwakeChoice(3)),
+                ctx.message(MainMsg::KeepAwake(Command::Start(Some(120)))),
             ),
             choice_row(
                 &t("4 hours"),
                 None,
                 awake && !remote && ka.chosen_minutes == Some(240),
                 c,
-                ctx.message(MainMsg::KeepAwakeChoice(4)),
+                ctx.message(MainMsg::KeepAwake(Command::Start(Some(240)))),
             ),
             choice_row(
                 &t("Until turned off"),
                 None,
                 awake && !remote && ka.chosen_minutes.is_none(),
                 c,
-                ctx.message(MainMsg::KeepAwakeChoice(5)),
+                ctx.message(MainMsg::KeepAwake(Command::Start(None))),
             ),
         ];
 
@@ -569,7 +559,7 @@ impl MainWindow {
                 ka.keep_screen_on && !remote,
                 awake && !remote,
                 c,
-                ctx.callback(MainMsg::ToggleKeepScreenOn),
+                ctx.callback(|on| MainMsg::KeepAwake(Command::Screen(on))),
             ),
             toggle_row(
                 None,
@@ -578,7 +568,7 @@ impl MainWindow {
                 ka.keep_apps_active,
                 awake,
                 c,
-                ctx.callback(MainMsg::ToggleKeepAppsActive),
+                ctx.callback(|on| MainMsg::KeepAwake(Command::Apps(on))),
             ),
         ];
 
@@ -589,7 +579,7 @@ impl MainWindow {
             remote,
             true,
             c,
-            ctx.callback(MainMsg::ToggleRemoteMode),
+            ctx.callback(|on| MainMsg::KeepAwake(Command::Remote(on))),
         )];
 
         let lid_rows = vec![
@@ -1257,12 +1247,12 @@ impl MainWindow {
 
         // Device section (Touchscreen + Camera)
         let mut device_rows = Vec::new();
-        if s.touchscreen_supported {
+        if let Some(enabled) = s.touchscreen_enabled {
             device_rows.push(toggle_row(
                 None,
                 &t("Touchscreen"),
                 Some(&t("Turn the touchscreen on or off.")),
-                !s.touchscreen_off,
+                enabled,
                 true,
                 c,
                 ctx.callback(MainMsg::ToggleTouchscreen),
@@ -1729,7 +1719,7 @@ impl MainWindow {
         if s.touchpad.present {
             items.push(("touchpad", t("Touchpad"), "\u{E962}"));
         }
-        if s.touchscreen_supported {
+        if s.touchscreen_enabled.is_some() {
             items.push(("touchscreen", t("Touchscreen"), "\u{E7C9}"));
         }
         if s.sound.spatial_supported {

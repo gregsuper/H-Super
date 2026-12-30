@@ -58,6 +58,9 @@ assets/
 ## Threads & persistent WMI session
 
 - **UI / Reactor thread**: Runs the `windows-reactor` WinUI 3 event loop for the main window, setup window, and tray icon.
+- **Scheduled work**: The application's device control worker checks a one-minute deadline between commands, even when the main window has never opened. It orders automatic actions with manual settings. On startup and after wake it checks session and battery suppression before resolving the current backlight schedule against the device. A manual change pauses the current slot; a temporary shutoff keeps the chosen brightness for restoration.
+- **Tray menu**: Both menu styles use the last complete menu. A background reader combines overlapping refresh requests; it never holds the menu lock during device calls. Shared device settings run in order on a separate application worker, which signals completion even after the window closes. Keep Awake handles both commands and expiry on its own thread because Windows ties execution requests to the calling thread.
+- **Main window**: Navigation and shortcut capture use local state. Page-specific workers read temperatures, fans, GPU telemetry and battery data independently. Each source has one outstanding read; completed readings are applied together without waiting for slower sources. Only the Display page requests external monitor brightness over DDC/CI. The shared BIOS transport still serializes firmware commands.
 - **Hidden Win32 message bridge (`HSuperReactorBridge`)**: Receives `WM_POWERBROADCAST` (`PBT_APMPOWERSTATUSCHANGE`, `PBT_APMRESUMEAUTOMATIC`, `PBT_APMRESUMESUSPEND`), classic tray menu messages, and cross-thread refresh/OSD notifications.
 - **Persistent `OemWmiSession` worker (`src/native/wmi.rs`)**: Holds an open COM/WMI `IWbemServices` connection, `OemWMIMethod` signature, and `BSTR` names on a dedicated MTA thread. All BIOS queries serialize over a channel, avoiding repeated `CoInitializeEx` + `ConnectServer` + `GetObject` overhead, with automatic reconnect on WMI error.
 - **`OemWMIEvent` listener & input hooks**: Subscribes to `root\wmi` hardware hotkey/OSD events with 400 ms debounce; dedicated low-level keyboard hook thread (`WH_KEYBOARD_LL`) handles **Win-key lock** (`Ctrl+Win` chord) and user-defined 1–3 key **Custom keybinds** with injected-replay suppression.
@@ -86,7 +89,7 @@ assets/
 1. `main.rs` enables DLL hardening, initializes `HSuper.log`, and installs a `std::panic::set_hook` so any panic is recorded before `panic = "abort"`.
 2. Installed copies acquire `Local\HSuperSingleInstance` (with a ~5 s grace retry when started with `--tray` during an in-place update).
 3. In `--tray` mode, `HSuperApp::create` immediately engages Windows 11 EcoQoS (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`), trims the working set after 2 s, and schedules a delayed weekly GitHub update check if enabled.
-4. Opening the main window disables EcoQoS for snappy UI responsiveness; hiding/closing it backs sensor polling down from 3 s to 10 s, trims memory, and re-engages EcoQoS.
+4. Opening the main window disables EcoQoS. Live pages poll every 3 s in the foreground. An inactive window checks for foreground activation every 10 s without polling sensors or trimming memory. Closing the window stops its refresh timer, trims memory, and re-engages EcoQoS.
 
 ## Build and test
 

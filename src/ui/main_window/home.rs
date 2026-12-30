@@ -222,8 +222,10 @@ impl MainWindow {
             "Hunter" => t("Hunter"),
             _ => t("Balanced§honor"),
         };
-        let fn_is_media = s.hotkeys.fn_mode.as_deref() == Some("Media");
-        let fn_val = if fn_is_media {
+        let fn_is_media = s.keyboard.fn_mode.as_deref() == Some("Media");
+        let fn_val = if s.keyboard.fn_mode.is_none() {
+            "—".into()
+        } else if fn_is_media {
             t("Media keys")
         } else {
             short_name(&t("Standard F-keys (F5 = reload)"))
@@ -349,8 +351,7 @@ impl MainWindow {
             ));
         }
 
-        if s.touchscreen_supported {
-            let is_on = !s.touchscreen_off;
+        if let Some(is_on) = s.touchscreen_enabled {
             tiles_data.push((
                 "\u{E7C9}",
                 t("Touchscreen"),
@@ -491,7 +492,7 @@ impl MainWindow {
                 None,
                 c,
             )]));
-        } else if !s.bios_wmi_available {
+        } else if self.refreshes.loaded(Probe::Machine) && !s.bios_wmi_available {
             out.push(grouped_card(vec![info_row(
                 Some("\u{E7BA}"),
                 &t("BIOS WMI driver (HnOsd / HwOsd) not found."),

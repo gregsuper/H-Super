@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PcManagerCompatState {
     /// "full" (default H-Super full control) | "auto" (yield when PC Manager is running) | "yield" (always yield Fn/OSD)

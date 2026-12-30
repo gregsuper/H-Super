@@ -1,5 +1,6 @@
 use crate::hardware::bios::{self, BiosError};
 use crate::native::registry::{self, H_SUPER_KEY};
+use crate::native::win32::{self, SessionLockState};
 
 const GROUP: u8 = 0x06;
 const SET_MODE: u8 = 0x14;
@@ -65,7 +66,7 @@ pub fn read_raw_mode() -> Option<String> {
         .map(|s| s.to_string())
 }
 
-fn try_apply_legacy(mode: &str) -> bool {
+fn try_apply_legacy(mode: &str, source: LightChangeSource) -> bool {
     let Ok(lvl) = legacy_level_byte(mode) else {
         return false;
     };
@@ -82,8 +83,7 @@ fn try_apply_legacy(mode: &str) -> bool {
             let canonical = from_legacy_level_byte(lvl).unwrap_or("Off");
             let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Light.AutoSupported", Some(false));
             let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
-            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some(canonical));
-            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Chosen", Some(canonical));
+            publish_mode(canonical, source);
             true
         }
         Err(_) => false,
@@ -157,13 +157,18 @@ pub fn probe_auto_supported_once() {
 pub enum LightChangeSource {
     Manual,
     Automatic,
+    TemporaryOff,
 }
 
 fn should_pause_schedule(source: LightChangeSource) -> bool {
     source == LightChangeSource::Manual
 }
 
-fn record_manual_override_if_needed(source: LightChangeSource) {
+pub(super) fn publish_mode(mode: &str, source: LightChangeSource) {
+    let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some(mode));
+    if source != LightChangeSource::TemporaryOff {
+        let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Chosen", Some(mode));
+    }
     if should_pause_schedule(source) {
         crate::features::schedule::mark_manual_override();
     }
@@ -172,6 +177,17 @@ fn record_manual_override_if_needed(source: LightChangeSource) {
 pub fn apply_mode(mode: &str) -> Result<(), String> {
     let mut retries = LIGHT_RETRIES.lock().unwrap_or_else(|e| e.into_inner());
     apply_mode_internal(mode, LightChangeSource::Manual)?;
+    remember_manual_mode(&mut retries)
+}
+
+pub fn record_hotkey(mode: &str) {
+    let mut retries = LIGHT_RETRIES.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
+    publish_mode(mode, LightChangeSource::Manual);
+    let _ = remember_manual_mode(&mut retries);
+}
+
+fn remember_manual_mode(retries: &mut [Option<bool>; 2]) -> Result<(), String> {
     let mut state = load_suppression_state();
     if state.is_suppressed() {
         // Keep the active causes so a low-battery tick cannot undo the manual choice.
@@ -193,14 +209,11 @@ pub fn apply_scheduled_mode(mode: &str) -> Result<(), String> {
 fn apply_mode_internal(mode: &str, source: LightChangeSource) -> Result<(), String> {
     let code = mode_byte(mode)?;
     let canonical = from_mode_byte(code).unwrap_or("Off");
-    let before_06_13 = bios::try_run(bios::command(GROUP, READ_MODE, &[]))
-        .map(|r| format!("{:02X?}", &r[..r.len().min(6)]));
-    let before_02_06 = bios::try_run(bios::command(LEGACY_GROUP, LEGACY_READ_LEVEL, &[]))
-        .map(|r| format!("{:02X?}", &r[..r.len().min(6)]));
     let res = bios::run(bios::command(GROUP, SET_MODE, &[code]));
     crate::maintenance::logger::info(&format!(
-        "KeyboardLight apply({mode}): 06_13={before_06_13:?}, 02_06={before_02_06:?}, 06_14(0x{code:02X})={:?}",
-        res.as_ref().map(|r| format!("{:02X?}", &r[..r.len().min(6)]))
+        "KeyboardLight apply({mode}): 06_14(0x{code:02X})={:?}",
+        res.as_ref()
+            .map(|r| format!("{:02X?}", &r[..r.len().min(6)]))
     ));
     match res {
         Ok(_) => {
@@ -214,8 +227,7 @@ fn apply_mode_internal(mode: &str, source: LightChangeSource) -> Result<(), Stri
                 crate::maintenance::logger::info(&format!(
                     "KeyboardLight 06_14 accepted but 06_13 is {after_mode:?} (expected {canonical}); trying legacy 02_07"
                 ));
-                if try_apply_legacy(mode) {
-                    record_manual_override_if_needed(source);
+                if try_apply_legacy(mode, source) {
                     return Ok(());
                 }
             }
@@ -223,15 +235,12 @@ fn apply_mode_internal(mode: &str, source: LightChangeSource) -> Result<(), Stri
                 let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Light.AutoSupported", Some(true));
             }
             let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
-            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some(canonical));
-            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Chosen", Some(canonical));
-            record_manual_override_if_needed(source);
+            publish_mode(canonical, source);
             Ok(())
         }
         Err(BiosError::Refused(1, _)) if code != 0x10 => {
             if bios::run(bios::command(GROUP, SET_MODE, &[0x10])).is_err() {
-                if try_apply_legacy(mode) {
-                    record_manual_override_if_needed(source);
+                if try_apply_legacy(mode, source) {
                     return Ok(());
                 }
                 let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Light.AutoSupported", Some(false));
@@ -248,16 +257,13 @@ fn apply_mode_internal(mode: &str, source: LightChangeSource) -> Result<(), Stri
             bios::run(bios::command(GROUP, SET_AUTO_BRIGHTNESS, &[pct]))
                 .map_err(|e| e.to_string())?;
             let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", Some(canonical));
-            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some(canonical));
-            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Chosen", Some(canonical));
-            record_manual_override_if_needed(source);
+            publish_mode(canonical, source);
             Ok(())
         }
         Err(BiosError::Refused(1, _)) if code == 0x10 => {
             let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Light.AutoSupported", Some(false));
             if bios::run(bios::command(GROUP, SET_MODE, &[0x03])).is_err() {
-                if try_apply_legacy("Dim") {
-                    record_manual_override_if_needed(source);
+                if try_apply_legacy("Dim", source) {
                     return Ok(());
                 }
                 return Err(crate::i18n::t(
@@ -265,14 +271,11 @@ fn apply_mode_internal(mode: &str, source: LightChangeSource) -> Result<(), Stri
                 ));
             }
             let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
-            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Chosen", Some("Dim"));
-            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some("Dim"));
-            record_manual_override_if_needed(source);
+            publish_mode("Dim", source);
             Ok(())
         }
         Err(BiosError::Refused(_, _)) => {
-            if try_apply_legacy(mode) {
-                record_manual_override_if_needed(source);
+            if try_apply_legacy(mode, source) {
                 return Ok(());
             }
             Err(crate::i18n::t(
@@ -283,11 +286,14 @@ fn apply_mode_internal(mode: &str, source: LightChangeSource) -> Result<(), Stri
     }
 }
 
-pub fn get_idle_timeout() -> u16 {
-    registry::read_hkcu_dword(H_SUPER_KEY, "Light.IdleSeconds")
-        .and_then(|v| u16::try_from(v).ok())
-        .filter(|v| IDLE_CHOICES.contains(v))
-        .unwrap_or(0)
+pub fn get_idle_timeout() -> Option<u16> {
+    bios::try_run(bios::command(GROUP, 0x12, &[]))
+        .and_then(|reply| bios::word(&reply, 1))
+        .or_else(|| {
+            registry::read_hkcu_dword(H_SUPER_KEY, "Light.IdleSeconds")?
+                .try_into()
+                .ok()
+        })
 }
 
 pub fn apply_idle_timeout(seconds: u16) -> Result<(), String> {
@@ -297,8 +303,7 @@ pub fn apply_idle_timeout(seconds: u16) -> Result<(), String> {
     let lo = (seconds & 0xFF) as u8;
     let hi = (seconds >> 8) as u8;
     bios::run(bios::command(GROUP, SET_TIMEOUT, &[lo, hi])).map_err(|e| e.to_string())?;
-    let _ = registry::write_hkcu_dword(H_SUPER_KEY, "Light.IdleSeconds", Some(seconds as u32));
-    Ok(())
+    registry::write_hkcu_dword(H_SUPER_KEY, "Light.IdleSeconds", Some(seconds as u32))
 }
 
 // ---- Smart Keyboard Backlight (Win+L lock & low battery < 20%) ----
@@ -310,7 +315,7 @@ pub fn is_off_on_lock() -> bool {
 pub fn set_off_on_lock(enabled: bool) -> Result<(), String> {
     registry::write_hkcu_flag(H_SUPER_KEY, "Light.OffOnLock", Some(enabled))?;
     if !enabled && registry::read_hkcu_flag(H_SUPER_KEY, "Light.LockActive").unwrap_or(false) {
-        change_suppression(true, false);
+        change_suppression(true, SuppressionChange::Leave);
     }
     Ok(())
 }
@@ -322,7 +327,7 @@ pub fn is_off_on_low_battery() -> bool {
 pub fn set_off_on_low_battery(enabled: bool) -> Result<(), String> {
     registry::write_hkcu_flag(H_SUPER_KEY, "Light.OffOnLowBattery", Some(enabled))?;
     if !enabled && registry::read_hkcu_flag(H_SUPER_KEY, "Light.LowBattActive").unwrap_or(false) {
-        change_suppression(false, false);
+        change_suppression(false, SuppressionChange::Leave);
     }
     Ok(())
 }
@@ -412,33 +417,66 @@ fn save_suppression_state(st: &SuppressionState) -> Result<(), String> {
 
 pub fn is_temporarily_suppressed() -> bool {
     load_suppression_state().is_suppressed()
+        || LIGHT_RETRIES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&Some(true))
 }
 
 // Serialize the two overlapping causes and keep a failed transition for the
 // next tick. A newer event for that cause supersedes the pending request.
 static LIGHT_RETRIES: std::sync::Mutex<[Option<bool>; 2]> = std::sync::Mutex::new([None; 2]);
 
+#[derive(Clone, Copy)]
+enum SuppressionChange {
+    Enter,
+    Leave,
+    Restore,
+}
+
+struct LightMode {
+    observed: Option<String>,
+    chosen: Option<String>,
+}
+
+impl LightMode {
+    fn read() -> Self {
+        let observed = read_effective_mode();
+        if let Some(mode) = &observed {
+            let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some(mode));
+        }
+        Self {
+            observed,
+            chosen: registry::read_hkcu_string(H_SUPER_KEY, "Light.Chosen"),
+        }
+    }
+}
+
 fn change_suppression_with(
     mut state: SuppressionState,
     is_lock: bool,
     active: bool,
-    current: impl FnOnce() -> Option<String>,
+    read: impl FnOnce() -> LightMode,
     resolve: impl FnOnce(Option<&str>) -> Option<String>,
     save: impl FnOnce(&SuppressionState) -> Result<(), String>,
     apply: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     if active {
-        let cur = current().ok_or("Cannot read keyboard backlight")?;
-        state.enter(is_lock, &cur);
-        // Persist the original mode before touching the keyboard.
+        let mode = read();
+        let previous = mode
+            .chosen
+            .as_deref()
+            .or(mode.observed.as_deref())
+            .ok_or("Cannot read keyboard backlight")?;
+        state.enter(is_lock, previous);
         save(&state)?;
-        if cur != "Off" {
+        if mode.observed.as_deref() != Some("Off") {
             apply("Off")?;
         }
     } else {
         if let Some(prev) = state.leave(is_lock) {
             if let Some(target) = resolve(prev.as_deref()) {
-                let cur = current().ok_or("Cannot read keyboard backlight")?;
+                let cur = read().observed.ok_or("Cannot read keyboard backlight")?;
                 if cur != target && cur == "Off" {
                     apply(&target)?;
                 }
@@ -450,7 +488,7 @@ fn change_suppression_with(
     Ok(())
 }
 
-fn change_suppression(is_lock: bool, active: bool) {
+fn change_suppression(is_lock: bool, change: SuppressionChange) {
     let mut retries = LIGHT_RETRIES.lock().unwrap_or_else(|e| e.into_inner());
     let pending = &mut retries[usize::from(is_lock)];
     let state = load_suppression_state();
@@ -459,25 +497,31 @@ fn change_suppression(is_lock: bool, active: bool) {
     } else {
         state.low_batt_active
     };
+    let active = !matches!(change, SuppressionChange::Leave);
     let retry = pending.take() == Some(active);
-    if active == was_active && !retry {
+    if active == was_active && !retry && !matches!(change, SuppressionChange::Restore) {
         return;
     }
     let result = change_suppression_with(
         state,
         is_lock,
         active,
-        || {
-            read_effective_mode()
-                .or_else(|| registry::read_hkcu_string(H_SUPER_KEY, "Light.Current"))
-        },
+        LightMode::read,
         crate::features::schedule::resolve_restore_after_suppression,
         save_suppression_state,
-        apply_scheduled_mode,
+        |mode| {
+            if active {
+                apply_mode_internal(mode, LightChangeSource::TemporaryOff)
+            } else {
+                apply_scheduled_mode(mode)
+            }
+        },
     );
     if let Err(e) = result {
         *pending = Some(active);
         crate::maintenance::logger::warn(&format!("Keyboard backlight retry pending: {e}"));
+    } else {
+        crate::reactor::notify_refresh();
     }
 }
 
@@ -499,63 +543,102 @@ pub fn restore_for_uninstall() -> Result<(), String> {
     save_suppression_state(&SuppressionState::default())
 }
 
-pub fn retry_lock_if_needed() {
-    if LIGHT_RETRIES.lock().unwrap_or_else(|e| e.into_inner())[1].is_none() {
+fn lock_suppression(session: SessionLockState, enabled: bool) -> Option<bool> {
+    match session {
+        SessionLockState::Locked => Some(enabled),
+        SessionLockState::Unlocked => Some(false),
+        SessionLockState::Unknown => None,
+    }
+}
+
+fn battery_suppression(power: &win32::PowerState, enabled: bool) -> Option<bool> {
+    if !enabled {
+        return Some(false);
+    }
+    let pct = power.percent?;
+    if power.plugged_in || pct >= 25 {
+        Some(false)
+    } else if pct <= 20 {
+        Some(true)
+    } else {
+        LIGHT_RETRIES.lock().unwrap_or_else(|e| e.into_inner())[0]
+    }
+}
+
+pub fn reconcile_suppression(power: &win32::PowerState, restoring: bool) {
+    if !win32::is_elevated() || !is_supported() {
         return;
     }
-    use crate::native::win32::{query_session_lock_state, SessionLockState};
-    match query_session_lock_state() {
-        SessionLockState::Locked => change_suppression(true, is_off_on_lock()),
-        SessionLockState::Unlocked => change_suppression(true, false),
-        SessionLockState::Unknown => {}
-    }
-}
-
-fn should_clear_lock_on_startup(
-    state: crate::native::win32::SessionLockState,
-    lock_active: bool,
-) -> bool {
-    lock_active && state == crate::native::win32::SessionLockState::Unlocked
-}
-
-/// Reconciles a stale `Light.LockActive` flag at startup ONLY when Windows confirms
-/// the session is currently unlocked, without disturbing an independent `Light.LowBattActive`
-/// suppression. Fails closed for `Locked` and `Unknown` states.
-pub fn reconcile_lock_state_on_startup(state: crate::native::win32::SessionLockState) {
-    let lock_active = registry::read_hkcu_flag(H_SUPER_KEY, "Light.LockActive").unwrap_or(false);
-    if should_clear_lock_on_startup(state, lock_active) {
-        change_suppression(true, false);
+    let mut lock = lock_suppression(win32::query_session_lock_state(), is_off_on_lock());
+    let mut battery = battery_suppression(power, is_off_on_low_battery());
+    let enter = if restoring {
+        let state = load_suppression_state();
+        lock.get_or_insert(state.lock_active);
+        battery.get_or_insert(state.low_batt_active);
+        SuppressionChange::Restore
+    } else {
+        SuppressionChange::Enter
+    };
+    for (active, change) in [(true, enter), (false, SuppressionChange::Leave)] {
+        if lock == Some(active) {
+            change_suppression(true, change);
+        }
+        if battery == Some(active) {
+            change_suppression(false, change);
+        }
     }
 }
 
 /// Turns keyboard backlight off when the Windows session locks (`Win+L`) and restores it on unlock.
 pub fn on_session_lock_change(locked: bool) {
-    if is_supported() {
-        change_suppression(true, locked && is_off_on_lock());
-    }
-}
-
-/// Turn off at 20% on DC, restore on AC or at 25%, and retry a failed write
-/// through the hysteresis band without toggling a successful transition.
-pub fn on_battery_level_check(plugged_in: bool, pct: u8) {
-    if !is_supported() {
-        return;
-    }
-    if plugged_in || pct >= 25 || !is_off_on_low_battery() {
-        change_suppression(false, false);
-    } else if pct <= 20 {
-        change_suppression(false, true);
-    } else {
-        let pending = LIGHT_RETRIES.lock().unwrap_or_else(|e| e.into_inner())[0];
-        if let Some(active) = pending {
-            change_suppression(false, active);
-        }
+    if win32::is_active_console_session() && win32::is_elevated() && is_supported() {
+        let change = if locked && is_off_on_lock() {
+            SuppressionChange::Enter
+        } else {
+            SuppressionChange::Leave
+        };
+        change_suppression(true, change);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_suppression_remembers_the_choice_not_the_reset_device() {
+        for observed in [Some("Off"), Some("Dim"), None] {
+            let mut saved = SuppressionState::default();
+            let mut mode = observed.map(str::to_owned);
+            for active in [true, true, false] {
+                let current = mode.clone();
+                change_suppression_with(
+                    saved.clone(),
+                    false,
+                    active,
+                    || LightMode {
+                        observed: current,
+                        chosen: Some("Bright".into()),
+                    },
+                    |previous| previous.map(str::to_owned),
+                    |state| {
+                        saved = state.clone();
+                        Ok(())
+                    },
+                    |target| {
+                        mode = Some(target.to_owned());
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                if active {
+                    assert_eq!(mode.as_deref(), Some("Off"));
+                    assert_eq!(saved.saved_mode.as_deref(), Some("Bright"));
+                }
+            }
+            assert_eq!(mode.as_deref(), Some("Bright"));
+        }
+    }
 
     #[test]
     fn retries_failed_suppression_and_restore_without_losing_mode() {
@@ -573,7 +656,10 @@ mod tests {
                     saved.clone(),
                     lock,
                     active,
-                    || Some(observed),
+                    || LightMode {
+                        observed: Some(observed),
+                        chosen: None,
+                    },
                     |prev| prev.map(str::to_string),
                     |state| {
                         saved = state.clone();
@@ -602,6 +688,7 @@ mod tests {
     fn distinguishes_manual_and_automatic_light_change_sources() {
         assert!(should_pause_schedule(LightChangeSource::Manual));
         assert!(!should_pause_schedule(LightChangeSource::Automatic));
+        assert!(!should_pause_schedule(LightChangeSource::TemporaryOff));
     }
 
     #[test]
@@ -640,24 +727,16 @@ mod tests {
         assert!(!s4.lock_active && s4.low_batt_active);
         assert_eq!(s4.saved_mode.as_deref(), Some("Dim"));
 
-        // Startup lock reconciliation fails closed unless session is explicitly Unlocked
-        use crate::native::win32::SessionLockState;
-        assert!(should_clear_lock_on_startup(
-            SessionLockState::Unlocked,
-            true
-        ));
-        assert!(!should_clear_lock_on_startup(
-            SessionLockState::Unlocked,
-            false
-        ));
-        assert!(!should_clear_lock_on_startup(
-            SessionLockState::Locked,
-            true
-        ));
-        assert!(!should_clear_lock_on_startup(
-            SessionLockState::Unknown,
-            true
-        ));
+        assert_eq!(
+            lock_suppression(SessionLockState::Unlocked, true),
+            Some(false)
+        );
+        assert_eq!(
+            lock_suppression(SessionLockState::Unlocked, false),
+            Some(false)
+        );
+        assert_eq!(lock_suppression(SessionLockState::Locked, true), Some(true));
+        assert_eq!(lock_suppression(SessionLockState::Unknown, true), None);
     }
 
     #[test]

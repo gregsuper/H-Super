@@ -149,7 +149,21 @@ pub fn run() -> i32 {
     });
 
     check("State snapshot JSON", &|| {
-        let snap = state::collect_snapshot(false);
+        use state::probes::Probe;
+        let mut snap = state::AppSnapshot::initial();
+        for probe in [
+            Probe::Machine,
+            Probe::Health,
+            Probe::Panel,
+            Probe::Audio,
+            Probe::Power,
+            Probe::Graphics,
+            Probe::System,
+            Probe::Charge,
+            Probe::Lid,
+        ] {
+            probe.read()(&mut snap);
+        }
         let json = serde_json::to_string(&snap).map_err(|e| e.to_string())?;
         Ok(format!(
             "{} bytes, elevated={}",

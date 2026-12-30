@@ -180,9 +180,7 @@ where
                 cb();
             }
             LIGHT_OFF if should_handle(LIGHT_OFF, 150) => {
-                let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some("Off"));
-                let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
-                crate::features::schedule::mark_manual_override();
+                crate::features::keyboard_light::record_hotkey("Off");
                 osd_window::post_popup(
                     PopupIcon::KeyboardLightOff,
                     t("Keyboard light"),
@@ -192,9 +190,7 @@ where
                 cb();
             }
             LIGHT_DIM if should_handle(LIGHT_DIM, 150) => {
-                let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some("Dim"));
-                let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
-                crate::features::schedule::mark_manual_override();
+                crate::features::keyboard_light::record_hotkey("Dim");
                 osd_window::post_popup(
                     PopupIcon::KeyboardLight,
                     t("Keyboard light"),
@@ -204,9 +200,7 @@ where
                 cb();
             }
             LIGHT_BRIGHT if should_handle(LIGHT_BRIGHT, 150) => {
-                let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some("Bright"));
-                let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
-                crate::features::schedule::mark_manual_override();
+                crate::features::keyboard_light::record_hotkey("Bright");
                 osd_window::post_popup(
                     PopupIcon::KeyboardLight,
                     t("Keyboard light"),
@@ -216,9 +210,7 @@ where
                 cb();
             }
             LIGHT_AUTO if should_handle(LIGHT_AUTO, 150) => {
-                let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Current", Some("Auto"));
-                let _ = registry::write_hkcu_string(H_SUPER_KEY, "Light.Emulated", None);
-                crate::features::schedule::mark_manual_override();
+                crate::features::keyboard_light::record_hotkey("Auto");
                 osd_window::post_popup(
                     PopupIcon::KeyboardLight,
                     t("Keyboard light"),

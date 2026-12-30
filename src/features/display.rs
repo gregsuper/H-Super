@@ -2,7 +2,7 @@ use crate::native::registry::{self, H_SUPER_KEY};
 use crate::native::win32::{self, DisplayInfo};
 use serde::Serialize;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayState {
     pub info: Option<DisplayInfo>,
@@ -296,6 +296,7 @@ pub fn show_black_curtain() {
     std::thread::spawn(|| {
         run_black_curtain_window();
         BLACK_CURTAIN_ACTIVE.store(false, Ordering::SeqCst);
+        crate::reactor::notify_refresh();
     });
 }
 

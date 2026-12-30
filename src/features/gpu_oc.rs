@@ -79,7 +79,7 @@ fn power_limits() -> Option<PowerLimits> {
     PowerLimits::for_gpu(&win32::present_nvidia_model()?)
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuOcState {
     pub nvapi_supported: bool,

@@ -11,21 +11,25 @@ pub fn is_enabled() -> bool {
     if let Some(v) = *CACHED_ENABLED.lock().unwrap() {
         return v;
     }
+    let enabled = query_enabled();
+    *CACHED_ENABLED.lock().unwrap().get_or_insert(enabled)
+}
+
+fn query_enabled() -> bool {
     let out = std::process::Command::new("schtasks.exe")
         .args(["/Query", "/TN", TASK_NAME])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
-    let enabled = if let Ok(res) = out {
-        if res.status.success() {
-            true
-        } else {
-            registry::read_hkcu_string(RUN_KEY, TASK_NAME).is_some()
-        }
-    } else {
-        registry::read_hkcu_string(RUN_KEY, TASK_NAME).is_some()
-    };
+    out.is_ok_and(|res| res.status.success())
+        || registry::read_hkcu_string(RUN_KEY, TASK_NAME).is_some()
+}
+
+pub fn refresh() {
+    record_enabled(query_enabled());
+}
+
+fn record_enabled(enabled: bool) {
     *CACHED_ENABLED.lock().unwrap() = Some(enabled);
-    enabled
 }
 
 pub(crate) fn build_task_xml(exe_str: &str) -> String {
@@ -89,7 +93,7 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
             return Err("Cannot delete HSuper startup task".into());
         }
         registry::write_hkcu_string(RUN_KEY, TASK_NAME, None)?;
-        *CACHED_ENABLED.lock().unwrap() = Some(false);
+        record_enabled(false);
         return Ok(());
     }
     let installed = crate::maintenance::installer::installed_exe();
@@ -143,7 +147,7 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
 
     if created_via_xml {
         let _ = registry::write_hkcu_string(RUN_KEY, TASK_NAME, None);
-        *CACHED_ENABLED.lock().unwrap() = Some(true);
+        record_enabled(true);
         return Ok(());
     }
 
@@ -166,14 +170,14 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     if let Ok(out) = res {
         if out.status.success() {
             let _ = registry::write_hkcu_string(RUN_KEY, TASK_NAME, None);
-            *CACHED_ENABLED.lock().unwrap() = Some(true);
+            record_enabled(true);
             return Ok(());
         }
     }
     // Fallback to HKCU Run when non-admin or schtasks unavailable
     let r = registry::write_hkcu_string(RUN_KEY, TASK_NAME, Some(&format!("\"{exe_str}\" --tray")));
     if r.is_ok() {
-        *CACHED_ENABLED.lock().unwrap() = Some(true);
+        record_enabled(true);
     }
     r
 }
