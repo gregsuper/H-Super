@@ -391,15 +391,24 @@ impl MainWindow {
             }
             MainMsg::RestoreSettingsPicked(path_opt) => {
                 if let Some(p) = path_opt {
-                    match backup::import_from(std::path::Path::new(&p)) {
-                        Ok(n) => {
-                            self.info = Some(format!("{} ({n})", t("Restore settings")));
-                        }
-                        Err(e) => self.error = Some(e),
-                    }
-                    self.refreshes.settings_restored();
-                    self.refresh(ctx);
+                    self.error = None;
+                    self.info = None;
+                    self.refreshes.begin_write(Probe::Controls);
+                    let done = ctx.completion();
+                    crate::reactor::controls::submit(move || {
+                        let result = backup::import_from(std::path::Path::new(&p));
+                        let _ = done.complete(MainMsg::SettingsRestored(result));
+                    });
                 }
+            }
+            MainMsg::SettingsRestored(result) => {
+                self.refreshes.end_write(Probe::Controls);
+                match result {
+                    Ok(n) => self.info = Some(format!("{} ({n})", t("Restore settings"))),
+                    Err(e) => self.error = Some(e),
+                }
+                self.refreshes.settings_restored();
+                self.refresh(ctx);
             }
             MainMsg::CopyDiagnostics => {
                 let done = ctx.completion();

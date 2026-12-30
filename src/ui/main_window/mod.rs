@@ -296,6 +296,7 @@ pub enum MainMsg {
     InstallUpdateDone(Result<String, String>),
     BackupSettingsPicked(Option<String>),
     RestoreSettingsPicked(Option<String>),
+    SettingsRestored(Result<usize, String>),
     LangSelect(&'static str),
     ThemeSelect(&'static str),
     BackdropSelect(&'static str),
@@ -670,6 +671,7 @@ impl Component for MainWindow {
             | MainMsg::BackupSettingsPicked(_)
             | MainMsg::RestoreSettings
             | MainMsg::RestoreSettingsPicked(_)
+            | MainMsg::SettingsRestored(_)
             | MainMsg::CopyDiagnostics
             | MainMsg::DiagnosticsReady(_)
             | MainMsg::ToggleUpdateCheck(_)
