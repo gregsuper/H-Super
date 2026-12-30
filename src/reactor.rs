@@ -1,7 +1,8 @@
 pub mod controls;
 
 use crate::features::{
-    charge_limit, clipboard, devices, display, hotkeys, keep_awake, schedule, touchpad,
+    charge_limit, clipboard, devices, display, hotkeys, keep_awake, keyboard_light, schedule,
+    touchpad,
 };
 use crate::i18n::{t, tf};
 use crate::maintenance::installer;
@@ -29,10 +30,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, PostMessageW, RegisterClassW, SetTimer,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, PostMessageW, RegisterClassW,
     SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, WH_KEYBOARD_LL,
     WM_CLIPBOARDUPDATE, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_POWERBROADCAST, WM_SETTINGCHANGE,
-    WM_SYSKEYDOWN, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_SYSKEYDOWN, WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows_reactor::*;
 
@@ -47,7 +48,6 @@ const WM_APP_TOGGLE_WIN_LOCK: u32 = WM_USER + 17;
 const WM_APP_METRICS_TICK: u32 = WM_USER + 18;
 const WM_APP_BINDS_CHANGED: u32 = WM_USER + 19;
 const WM_APP_TRAY_READY: u32 = WM_USER + 21;
-const TIMER_SCHEDULE: usize = 1;
 
 static MSG_HWND: AtomicIsize = AtomicIsize::new(0);
 static KB_HOOK: AtomicIsize = AtomicIsize::new(0);
@@ -620,33 +620,7 @@ fn apply_startup_defaults() {
     let pwr = win32::get_power_state();
     *LAST_PLUGGED.lock().unwrap() = Some(pwr.plugged_in);
     crate::features::power_tuning::reconcile_on_startup(pwr.plugged_in);
-    if win32::is_active_console_session() {
-        crate::features::keyboard_light::reconcile_lock_state_on_startup(
-            win32::query_session_lock_state(),
-        );
-    }
-    if win32::is_elevated() {
-        let _ = charge_limit::reconcile_charge_once(pwr.plugged_in, pwr.percent);
-        let once_still_active =
-            registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false);
-        if !once_still_active {
-            if let Some(chosen) = registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen")
-            {
-                let _ = charge_limit::apply_preset(&chosen);
-            }
-        }
-        // Probe hardware capabilities & restore saved cooling/OC state asynchronously (0ms startup delay)
-        std::thread::spawn(|| {
-            crate::features::keyboard_light::probe_auto_supported_once();
-            let _ = crate::features::performance_mode::sync_from_bios();
-            crate::features::cooling::apply_startup();
-            crate::features::gpu_oc::apply_startup();
-            let _ = crate::features::devices::sync_touchpad_with_mouse(false);
-            notify_refresh();
-        });
-    }
-    touchpad::reapply();
-    display::reapply_gamma();
+    controls::submit(|| restore_devices(false));
     touchpad::start_event_listeners();
 }
 
@@ -725,7 +699,6 @@ fn init_win32_event_bridge() {
                 let _ = reg(hwnd, 0); // NOTIFY_FOR_THIS_SESSION = 0
             }
         }
-        let _ = SetTimer(hwnd, TIMER_SCHEDULE, 60_000, None);
     }
 
     let hwnd_raw = hwnd.0 as isize;
@@ -842,15 +815,25 @@ fn send_app(msg: AppMsg) {
     });
 }
 
-fn check_battery_alerts() {
+fn run_scheduled_tasks() {
     if !win32::is_active_console_session() {
         return;
     }
-    let p = win32::get_power_state();
+    let power = win32::get_power_state();
+    keyboard_light::reconcile_suppression(&power, false);
+    if schedule::tick() {
+        notify_refresh();
+    }
+    crate::features::power_tuning::retry_auto_saver_if_needed();
+    crate::features::app_profiles::retry_failed_restores();
+    crate::features::power_tuning::reconcile_if_scheme_changed();
+    check_battery_alerts(&power);
+}
+
+fn check_battery_alerts(p: &win32::PowerState) {
     let Some(pct) = p.percent else {
         return;
     };
-    crate::features::keyboard_light::on_battery_level_check(p.plugged_in, pct);
     if p.plugged_in {
         *LOW_BATT_NOTIFIED.lock().unwrap() = false;
         let charge_once =
@@ -912,44 +895,49 @@ fn on_system_resume() {
     std::thread::spawn(|| {
         // Wait briefly for EC, display and GPU drivers to settle after resume
         std::thread::sleep(std::time::Duration::from_millis(2500));
-        if win32::is_elevated() {
-            let pwr = win32::get_power_state();
-            let _ = charge_limit::reconcile_charge_once(pwr.plugged_in, pwr.percent);
-            if !registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false) {
-                if let Some(chosen) =
-                    registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen")
-                {
-                    let _ = charge_limit::apply_preset(&chosen);
-                }
-            }
-            crate::features::cooling::apply_startup();
-            crate::features::gpu_oc::apply_startup();
-            if crate::features::keyboard_light::is_supported() {
-                if let Some(chosen) =
-                    registry::read_hkcu_string(registry::H_SUPER_KEY, "Light.Chosen")
-                {
-                    if crate::features::keyboard_light::read_effective_mode().as_deref()
-                        != Some(chosen.as_str())
-                    {
-                        let _ = crate::features::keyboard_light::apply_scheduled_mode(&chosen);
-                    }
-                }
-            }
-            let _ = crate::features::devices::sync_touchpad_with_mouse(false);
-        }
-        touchpad::reapply();
-        display::reapply_gamma();
-        on_power_change();
-        notify_refresh();
+        controls::submit(|| restore_devices(true));
     });
 }
 
-fn on_power_change() {
+fn restore_devices(resuming: bool) {
     if !win32::is_active_console_session() {
         return;
     }
+    if win32::is_elevated() {
+        if !resuming {
+            keyboard_light::probe_auto_supported_once();
+        }
+        let power = win32::get_power_state();
+        keyboard_light::reconcile_suppression(&power, true);
+        if resuming {
+            schedule::resume();
+        } else {
+            schedule::tick();
+            let _ = crate::features::performance_mode::sync_from_bios();
+        }
+        let _ = charge_limit::reconcile_charge_once(power.plugged_in, power.percent);
+        if !registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false) {
+            if let Some(chosen) = registry::read_hkcu_string(registry::H_SUPER_KEY, "Charge.Chosen")
+            {
+                let _ = charge_limit::apply_preset(&chosen);
+            }
+        }
+        crate::features::cooling::apply_startup();
+        crate::features::gpu_oc::apply_startup();
+        let _ = devices::sync_touchpad_with_mouse(false);
+    }
+    touchpad::reapply();
+    display::reapply_gamma();
+    if resuming {
+        on_power_change(win32::get_power_state());
+    }
+}
+
+fn on_power_change(p: win32::PowerState) -> bool {
+    if !win32::is_active_console_session() {
+        return false;
+    }
     crate::features::power_tuning::reconcile_if_scheme_changed();
-    let p = win32::get_power_state();
     let mut last = LAST_PLUGGED.lock().unwrap();
     if *last != Some(p.plugged_in) {
         *last = Some(p.plugged_in);
@@ -1025,8 +1013,9 @@ fn on_power_change() {
                 None,
             );
         }
-        send_app(AppMsg::Refresh);
+        return true;
     }
+    false
 }
 
 unsafe extern "system" fn bridge_wnd_proc(
@@ -1142,7 +1131,8 @@ unsafe extern "system" fn bridge_wnd_proc(
                 crate::features::win_key_lock::reset_filter();
                 on_system_resume();
             } else {
-                on_power_change();
+                let power = win32::get_power_state();
+                controls::enqueue(move || on_power_change(power));
             }
             LRESULT(1)
         }
@@ -1151,10 +1141,9 @@ unsafe extern "system" fn bridge_wnd_proc(
             if wparam.0 == 7 {
                 crate::features::custom_binds::clear_runtime_state();
                 crate::features::win_key_lock::reset_filter();
-                crate::features::keyboard_light::on_session_lock_change(true);
+                controls::submit(|| keyboard_light::on_session_lock_change(true));
             } else if wparam.0 == 8 {
-                crate::features::keyboard_light::on_session_lock_change(false);
-                send_app(AppMsg::Refresh);
+                controls::submit(|| keyboard_light::on_session_lock_change(false));
             } else if wparam.0 == 1 {
                 send_app(AppMsg::Refresh);
             }
@@ -1174,24 +1163,14 @@ unsafe extern "system" fn bridge_wnd_proc(
             LRESULT(0)
         }
         0x0219 /* WM_DEVICECHANGE */ => {
-            if devices::sync_touchpad_with_mouse(true).is_some() {
-                send_app(AppMsg::Refresh);
-            } else {
-                tray_menu::refresh();
-            }
-            LRESULT(0)
-        }
-        WM_TIMER if wparam.0 == TIMER_SCHEDULE => {
-            if win32::is_active_console_session() {
-                crate::features::keyboard_light::retry_lock_if_needed();
-                crate::features::power_tuning::retry_auto_saver_if_needed();
-                crate::features::app_profiles::retry_failed_restores();
-                crate::features::power_tuning::reconcile_if_scheme_changed();
-                if schedule::tick() {
-                    send_app(AppMsg::Refresh);
+            controls::enqueue(|| {
+                if devices::sync_touchpad_with_mouse(true).is_some() {
+                    true
+                } else {
+                    tray_menu::refresh();
+                    false
                 }
-                check_battery_alerts();
-            }
+            });
             LRESULT(0)
         }
         WM_DESTROY => {

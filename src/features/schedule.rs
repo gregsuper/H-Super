@@ -1,4 +1,4 @@
-use crate::hardware::privileged;
+use crate::features::keyboard_light;
 use crate::native::registry::{self, H_SUPER_KEY};
 use crate::native::win32;
 use chrono::{DateTime, Local, Timelike};
@@ -93,116 +93,176 @@ pub fn level() -> String {
         .unwrap_or_else(|| "Dim".into())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn decide_tick<'a>(
-    enabled: bool,
-    suppressed: bool,
+fn target_at<'a>(
     now: DateTime<Local>,
-    sh: u32,
-    eh: u32,
+    start: u32,
+    end: u32,
     level: &'a str,
-    paused_slot: Option<&str>,
-    current: &str,
+    paused: Option<&str>,
 ) -> Option<&'a str> {
-    if !enabled || suppressed {
+    if is_slot_paused(paused, &slot_id_at(now, start, end)) {
         return None;
     }
-    let current_slot = slot_id_at(now, sh, eh);
-    if is_slot_paused(paused_slot, &current_slot) {
+    Some(desired_level(now.hour(), start, end, level))
+}
+
+fn scheduled_target() -> Option<String> {
+    if !is_enabled() {
         return None;
     }
-    let target = desired_level(now.hour(), sh, eh, level);
-    if current == target {
-        None
-    } else {
-        Some(target)
-    }
-}
-
-/// Computes what backlight mode should be restored when temporary suppression (Win+L lock
-/// or low battery) is lifted: respects schedule slot transitions that happened while suppressed,
-/// and preserves user manual pause if still within the paused slot.
-pub(crate) fn target_after_suppression_lifted(
-    schedule_enabled: bool,
-    now: DateTime<Local>,
-    sh: u32,
-    eh: u32,
-    level: &str,
-    paused_slot: Option<&str>,
-    prev_before_suppression: Option<&str>,
-) -> Option<String> {
-    if !schedule_enabled {
-        return prev_before_suppression
-            .filter(|&m| m != "Off")
-            .map(str::to_string);
-    }
-    let current_slot = slot_id_at(now, sh, eh);
-    if is_slot_paused(paused_slot, &current_slot) {
-        return prev_before_suppression
-            .filter(|&m| m != "Off")
-            .map(str::to_string);
-    }
-    Some(desired_level(now.hour(), sh, eh, level).to_string())
-}
-
-pub fn resolve_restore_after_suppression(prev_before_suppression: Option<&str>) -> Option<String> {
-    let enabled = is_enabled();
-    let now = Local::now();
-    let sh = start_hour();
-    let eh = end_hour();
-    let lvl = level();
     let paused = registry::read_hkcu_string(H_SUPER_KEY, "Light.SchedulePausedSlot");
-    if enabled && paused.is_some() {
-        let current_slot = slot_id_at(now, sh, eh);
-        if !is_slot_paused(paused.as_deref(), &current_slot) {
-            clear_manual_override();
+    let level = level();
+    let target = target_at(
+        Local::now(),
+        start_hour(),
+        end_hour(),
+        &level,
+        paused.as_deref(),
+    )?;
+    if paused.is_some() {
+        clear_manual_override();
+    }
+    Some(target.to_owned())
+}
+
+fn restore_target<'a>(scheduled: Option<&'a str>, previous: Option<&'a str>) -> Option<&'a str> {
+    scheduled.or_else(|| previous.filter(|&mode| mode != "Off"))
+}
+
+pub fn resolve_restore_after_suppression(previous: Option<&str>) -> Option<String> {
+    restore_target(scheduled_target().as_deref(), previous).map(str::to_owned)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Trigger {
+    Tick,
+    Resume,
+}
+
+impl Trigger {
+    fn active(self, enabled: bool, suppressed: bool) -> bool {
+        !suppressed && (enabled || self == Self::Resume)
+    }
+
+    fn target<'a>(self, scheduled: Option<&'a str>, chosen: Option<&'a str>) -> Option<&'a str> {
+        match self {
+            Self::Tick => scheduled,
+            Self::Resume => scheduled.or(chosen),
         }
     }
-    target_after_suppression_lifted(
-        enabled,
-        now,
-        sh,
-        eh,
-        &lvl,
-        paused.as_deref(),
-        prev_before_suppression,
+}
+
+fn sync_mode(
+    target: &str,
+    cached: Option<&str>,
+    chosen: Option<&str>,
+    observed: Option<&str>,
+    apply: impl FnOnce(&str) -> Result<(), String>,
+    publish: impl FnOnce(&str),
+) -> bool {
+    if observed != Some(target) {
+        return apply(target).is_ok();
+    }
+    if cached == Some(target) && chosen == Some(target) {
+        return false;
+    }
+    publish(target);
+    true
+}
+
+fn reconcile(trigger: Trigger) -> bool {
+    if !win32::is_elevated()
+        || !win32::is_active_console_session()
+        || !trigger.active(is_enabled(), keyboard_light::is_temporarily_suppressed())
+        || !keyboard_light::is_supported()
+    {
+        return false;
+    }
+    let observed = keyboard_light::read_effective_mode();
+    let scheduled = scheduled_target();
+    let chosen = registry::read_hkcu_string(H_SUPER_KEY, "Light.Chosen");
+    let Some(target) = trigger.target(scheduled.as_deref(), chosen.as_deref()) else {
+        return false;
+    };
+    sync_mode(
+        target,
+        registry::read_hkcu_string(H_SUPER_KEY, "Light.Current").as_deref(),
+        chosen.as_deref(),
+        observed.as_deref(),
+        keyboard_light::apply_scheduled_mode,
+        |mode| keyboard_light::publish_mode(mode, keyboard_light::LightChangeSource::Automatic),
     )
 }
 
 pub fn tick() -> bool {
-    if !is_enabled() || crate::features::keyboard_light::is_temporarily_suppressed() {
-        return false;
-    }
-    let now = Local::now();
-    let sh = start_hour();
-    let eh = end_hour();
-    let current_slot = slot_id_at(now, sh, eh);
-    let paused = registry::read_hkcu_string(H_SUPER_KEY, "Light.SchedulePausedSlot");
-    if is_slot_paused(paused.as_deref(), &current_slot) {
-        return false;
-    }
-    if paused.is_some() {
-        clear_manual_override();
-    }
-    let lvl = level();
-    let current =
-        registry::read_hkcu_string(H_SUPER_KEY, "Light.Current").unwrap_or_else(|| "Off".into());
-    let Some(target) = decide_tick(true, false, now, sh, eh, &lvl, None, &current) else {
-        return false;
-    };
-    let target = target.to_string();
-    if win32::is_elevated() {
-        crate::features::keyboard_light::apply_scheduled_mode(&target).is_ok()
-    } else {
-        let r = privileged::run_action("keyboard-light", &target, false).is_ok();
-        clear_manual_override();
-        r
-    }
+    reconcile(Trigger::Tick)
+}
+
+pub fn resume() {
+    reconcile(Trigger::Resume);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_tick_compares_the_device_even_when_cached_off() {
+        let mut writes = vec![];
+        let changed = sync_mode(
+            "Off",
+            Some("Off"),
+            Some("Off"),
+            Some("Bright"),
+            |mode| {
+                writes.push(mode.to_string());
+                Ok(())
+            },
+            |_| panic!("a successful device write already publishes the mode"),
+        );
+        assert!(changed);
+        assert_eq!(writes, ["Off"]);
+    }
+
+    #[test]
+    fn matching_hardware_repairs_both_display_and_future_restore_modes() {
+        for (cached, chosen) in [
+            (None, None),
+            (Some("Dim"), Some("Bright")),
+            (Some("Off"), Some("Dim")),
+            (Some("Dim"), Some("Dim")),
+        ] {
+            let mut published = None;
+            let changed = sync_mode(
+                "Dim",
+                cached,
+                chosen,
+                Some("Dim"),
+                |_| panic!("redundant device write"),
+                |mode| {
+                    published = Some(mode.to_owned());
+                },
+            );
+            assert_eq!(changed, cached != Some("Dim") || chosen != Some("Dim"));
+            assert_eq!(published.is_some(), changed);
+        }
+    }
+
+    #[test]
+    fn resume_uses_the_new_slot_unless_paused_or_suppressed() {
+        use chrono::TimeZone;
+        let morning = Local.with_ymd_and_hms(2026, 12, 26, 8, 0, 0).unwrap();
+        let scheduled = target_at(morning, 19, 7, "Dim", None);
+        let slot = slot_id_at(morning, 19, 7);
+        let paused = target_at(morning, 19, 7, "Dim", Some(&slot));
+        let chosen = Some("Bright");
+        assert_eq!(Trigger::Resume.target(scheduled, chosen), Some("Off"));
+        assert_eq!(Trigger::Resume.target(paused, chosen), Some("Bright"));
+        assert_eq!(Trigger::Tick.target(paused, chosen), None);
+        assert!(Trigger::Resume.active(false, false));
+        assert!(!Trigger::Resume.active(true, true));
+        assert!(!Trigger::Tick.active(false, false));
+    }
 
     #[test]
     fn daytime_window_works() {
@@ -267,49 +327,36 @@ mod tests {
         let t2 = Local.with_ymd_and_hms(2026, 12, 25, 21, 1, 0).unwrap();
 
         // Repeated ticks while suppressed (low battery 19% or Win+L lock) must NEVER turn light back on
-        assert_eq!(decide_tick(true, true, t1, 19, 7, "Dim", None, "Off"), None);
-        assert_eq!(decide_tick(true, true, t2, 19, 7, "Dim", None, "Off"), None);
+        assert!(!Trigger::Tick.active(true, true));
 
         // Once suppression lifts while still in the 19..7 window (and not paused), schedule restores Dim
         assert_eq!(
-            target_after_suppression_lifted(true, t2, 19, 7, "Dim", None, Some("Dim")).as_deref(),
+            restore_target(target_at(t2, 19, 7, "Dim", None), Some("Dim")),
             Some("Dim")
         );
 
         // If the slot changed during lock (locked at 21:00 Dim, unlocked at 08:00 Off), restore Off (not stale Dim!)
         let morning = Local.with_ymd_and_hms(2026, 12, 26, 8, 0, 0).unwrap();
         assert_eq!(
-            target_after_suppression_lifted(true, morning, 19, 7, "Dim", None, Some("Dim"))
-                .as_deref(),
+            restore_target(target_at(morning, 19, 7, "Dim", None), Some("Dim")),
             Some("Off")
         );
 
         // If user had manually paused this slot before lock, lifting lock in the same slot respects the pause
         let paused_evening = slot_id_at(t1, 19, 7);
         assert_eq!(
-            target_after_suppression_lifted(
-                true,
-                t2,
-                19,
-                7,
-                "Dim",
-                Some(&paused_evening),
+            restore_target(
+                target_at(t2, 19, 7, "Dim", Some(&paused_evening)),
                 Some("Off")
             ),
             None
         );
         // After slot boundary passes (morning), pause expires and schedule takes over
         assert_eq!(
-            target_after_suppression_lifted(
-                true,
-                morning,
-                19,
-                7,
-                "Dim",
-                Some(&paused_evening),
+            restore_target(
+                target_at(morning, 19, 7, "Dim", Some(&paused_evening)),
                 Some("Bright")
-            )
-            .as_deref(),
+            ),
             Some("Off")
         );
     }

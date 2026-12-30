@@ -1,6 +1,18 @@
 use super::*;
 
 impl MainWindow {
+    fn edit_schedule(
+        &mut self,
+        ctx: &ComponentContext<Self>,
+        edit: impl FnOnce() + Send + 'static,
+    ) {
+        self.run_control(Probe::Controls, ctx, move || {
+            edit();
+            schedule::tick();
+            Ok(())
+        });
+    }
+
     pub(super) fn handle_input_display(&mut self, msg: MainMsg, ctx: &ComponentContext<Self>) {
         match msg {
             MainMsg::KbLight(val) => {
@@ -14,42 +26,34 @@ impl MainWindow {
                 self.run_priv_async(Probe::Controls, "keyboard-light-timeout", val, ctx);
             }
             MainMsg::ToggleKbSchedule(on) => {
-                schedule::set_enabled(on);
-                let _ = schedule::tick();
-                self.refresh(ctx);
+                self.snap.keyboard.schedule_enabled = on;
+                self.edit_schedule(ctx, move || schedule::set_enabled(on));
             }
             MainMsg::KbScheduleStart(Some(h)) => {
-                schedule::set_start_hour(h as u32);
-                let _ = schedule::tick();
-                self.refresh(ctx);
+                self.snap.keyboard.schedule_start_hour = h as u32;
+                self.edit_schedule(ctx, move || schedule::set_start_hour(h as u32));
             }
             MainMsg::KbScheduleStart(None) => {}
             MainMsg::KbScheduleEnd(Some(h)) => {
-                schedule::set_end_hour(h as u32);
-                let _ = schedule::tick();
-                self.refresh(ctx);
+                self.snap.keyboard.schedule_end_hour = h as u32;
+                self.edit_schedule(ctx, move || schedule::set_end_hour(h as u32));
             }
             MainMsg::KbScheduleEnd(None) => {}
             MainMsg::KbScheduleLevel(lvl) => {
-                schedule::set_level(lvl);
-                let _ = schedule::tick();
-                self.refresh(ctx);
+                self.snap.keyboard.schedule_level = lvl.into();
+                self.edit_schedule(ctx, move || schedule::set_level(lvl));
             }
             MainMsg::ToggleKbOffOnLock(on) => {
-                if let Err(e) = crate::features::keyboard_light::set_off_on_lock(on) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.snap.keyboard.off_on_lock = on;
+                self.run_control(Probe::Controls, ctx, move || {
+                    crate::features::keyboard_light::set_off_on_lock(on)
+                });
             }
             MainMsg::ToggleKbOffOnLowBattery(on) => {
-                if let Err(e) = crate::features::keyboard_light::set_off_on_low_battery(on) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.snap.keyboard.off_on_low_battery = on;
+                self.run_control(Probe::Controls, ctx, move || {
+                    crate::features::keyboard_light::set_off_on_low_battery(on)
+                });
             }
             MainMsg::FnMode(val) => {
                 self.snap.hotkeys.fn_mode = Some(val.to_string());

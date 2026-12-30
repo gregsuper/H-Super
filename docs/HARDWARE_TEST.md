@@ -44,6 +44,8 @@ cargo build --release
 ## 5. Keyboard Backlight
 
 - On WMI-capable models (`DarwinB`): switch Off / Dim / Bright / Auto, idle timeout, and `Fn+Space` OSD sync.
+- Start in the tray without opening the main window. Cross a schedule boundary with the keyboard lit and confirm it turns off and the tray selection follows. Repeat across sleep and wake.
+- Change brightness with `Fn+Space`, sleep and wake in the same slot, then cross the next boundary. Verify the manual choice holds only until the boundary. Lock or run on low battery with Smart backlight enabled and confirm wake does not relight the keyboard until suppression ends.
 - On EC-only models (`HBB-WX9`): confirm Keyboard page shows the F3 hardware notice and Home tile / tray submenu are hidden.
 
 ## 6. Charger, Sleep & Battery

@@ -5,23 +5,55 @@ use crate::maintenance::autostart;
 use crate::native::{registry, win32};
 use crate::ui::osd_window::{post_popup, PopupIcon};
 use std::sync::{mpsc, LazyLock};
+use std::time::{Duration, Instant};
 
-type Job = Box<dyn FnOnce() + Send>;
+type Job = Box<dyn FnOnce() -> bool + Send>;
 
-fn worker(completed: impl Fn() + Send + 'static) -> mpsc::Sender<Job> {
+fn worker(
+    interval: Duration,
+    tick: impl Fn() + Send + 'static,
+    refresh: impl Fn() + Send + 'static,
+) -> mpsc::Sender<Job> {
     let (tx, rx) = mpsc::channel::<Job>();
     std::thread::spawn(move || {
-        for job in rx {
-            job();
-            completed();
+        let mut next = Instant::now() + interval;
+        loop {
+            let wait = next.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                tick();
+                next = Instant::now() + interval;
+                continue;
+            }
+            match rx.recv_timeout(wait) {
+                Ok(job) => {
+                    if job() {
+                        refresh();
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
     });
     tx
 }
 
-pub fn submit(job: impl FnOnce() + Send + 'static) {
-    static WORKER: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| worker(super::notify_refresh));
+pub(super) fn enqueue(job: impl FnOnce() -> bool + Send + 'static) {
+    static WORKER: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {
+        worker(
+            Duration::from_secs(60),
+            super::run_scheduled_tasks,
+            super::notify_refresh,
+        )
+    });
     WORKER.send(Box::new(job)).unwrap();
+}
+
+pub fn submit(job: impl FnOnce() + Send + 'static) {
+    enqueue(move || {
+        job();
+        true
+    });
 }
 
 pub fn tray_setting(key: &str) -> Result<(), String> {
@@ -137,7 +169,38 @@ fn switch_gpu(mode: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+
+    #[test]
+    fn periodic_work_runs_without_a_window_and_never_overlaps_a_setting() {
+        let (ticks, observed) = mpsc::channel();
+        let (entered, running) = mpsc::channel();
+        let (release, ready) = mpsc::channel();
+        let timeout = Duration::from_secs(3);
+        let interval = Duration::from_millis(20);
+        let queue = worker(
+            interval,
+            move || {
+                let _ = ticks.send(std::thread::current().id());
+            },
+            || panic!("unnecessary refresh"),
+        );
+        let idle = observed.recv_timeout(timeout).unwrap();
+        queue
+            .send(Box::new(move || {
+                entered.send(std::thread::current().id()).unwrap();
+                ready.recv_timeout(timeout).unwrap();
+                false
+            }))
+            .unwrap();
+        assert_eq!(running.recv_timeout(timeout).unwrap(), idle);
+        observed.try_iter().for_each(drop);
+        assert_eq!(
+            observed.recv_timeout(interval * 2),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        release.send(()).unwrap();
+        assert_eq!(observed.recv_timeout(timeout).unwrap(), idle);
+    }
 
     #[test]
     fn completed_settings_refresh_in_order_even_after_the_window_closes() {
@@ -148,9 +211,13 @@ mod tests {
         let timeout = Duration::from_secs(3);
         let state = Arc::new(Mutex::new(false));
         let observed = state.clone();
-        let queue = worker(move || {
-            refresh.send(*observed.lock().unwrap()).unwrap();
-        });
+        let queue = worker(
+            Duration::from_secs(60),
+            || {},
+            move || {
+                refresh.send(*observed.lock().unwrap()).unwrap();
+            },
+        );
         let first = state.clone();
         queue
             .send(Box::new(move || {
@@ -158,6 +225,7 @@ mod tests {
                 release.recv_timeout(timeout).unwrap();
                 *first.lock().unwrap() = true;
                 assert!(window.send(()).is_err());
+                true
             }))
             .unwrap();
         running.recv_timeout(timeout).unwrap();
@@ -166,6 +234,7 @@ mod tests {
             .send(Box::new(move || {
                 let mut checked = state.lock().unwrap();
                 *checked = !*checked;
+                true
             }))
             .unwrap();
         assert!(updates.try_recv().is_err());

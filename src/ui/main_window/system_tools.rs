@@ -318,9 +318,13 @@ impl MainWindow {
             MainMsg::DisableAllBackground => {
                 let _ = crate::features::clipboard::set_enabled(false);
                 let _ = crate::features::app_profiles::set_enabled(false);
-                schedule::set_enabled(false);
-                let _ = crate::features::keyboard_light::set_off_on_lock(false);
-                let _ = crate::features::keyboard_light::set_off_on_low_battery(false);
+                self.run_control(Probe::Controls, ctx, || {
+                    schedule::set_enabled(false);
+                    let lock = crate::features::keyboard_light::set_off_on_lock(false);
+                    lock.and(crate::features::keyboard_light::set_off_on_low_battery(
+                        false,
+                    ))
+                });
                 let _ = crate::features::power_tuning::set_auto_saver(false, false, 0);
                 self.run_control(Probe::Panel, ctx, || display::set_auto_rate(false));
                 self.info = Some(t(
