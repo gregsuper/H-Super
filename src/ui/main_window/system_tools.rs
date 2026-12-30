@@ -276,7 +276,12 @@ impl MainWindow {
             }
             MainMsg::ToggleTouchpadEnabled(on) => {
                 self.snap.touchpad_enabled = on;
-                self.run_priv_async("touchpad-enabled", if on { "true" } else { "false" }, ctx);
+                self.run_priv_async(
+                    Probe::System,
+                    "touchpad-enabled",
+                    if on { "true" } else { "false" },
+                    ctx,
+                );
                 osd_window::post_popup(
                     if on {
                         osd_window::PopupIcon::Touchpad
@@ -292,14 +297,19 @@ impl MainWindow {
                 match devices::set_touchpad_disable_with_mouse(disable_with_mouse) {
                     Ok(()) => {
                         self.snap.touchpad_disable_with_mouse = disable_with_mouse;
-                        self.snap.touchpad_enabled = devices::is_touchpad_enabled();
+                        self.refresh(ctx);
                     }
                     Err(e) => self.error = Some(e),
                 }
             }
             MainMsg::ToggleWifi(on) => {
                 self.snap.wifi_enabled = Some(on);
-                self.run_priv_async("wifi-enabled", if on { "true" } else { "false" }, ctx);
+                self.run_priv_async(
+                    Probe::System,
+                    "wifi-enabled",
+                    if on { "true" } else { "false" },
+                    ctx,
+                );
                 osd_window::post_popup(
                     if on {
                         osd_window::PopupIcon::Wifi
@@ -370,7 +380,12 @@ impl MainWindow {
             }
             MainMsg::ToggleVbs(on) => {
                 self.snap.vbs_enabled = on;
-                self.run_priv_async("vbs-enabled", if on { "true" } else { "false" }, ctx);
+                self.run_priv_async(
+                    Probe::System,
+                    "vbs-enabled",
+                    if on { "true" } else { "false" },
+                    ctx,
+                );
                 self.info = Some(t(
                     "Restart Windows for Core Isolation (VBS) changes to take effect.",
                 ));
@@ -385,11 +400,21 @@ impl MainWindow {
             }
             MainMsg::ToggleOemServices(on) => {
                 self.snap.oem_services_active = on;
-                self.run_priv_async("oem-services", if on { "true" } else { "false" }, ctx);
+                self.run_priv_async(
+                    Probe::System,
+                    "oem-services",
+                    if on { "true" } else { "false" },
+                    ctx,
+                );
             }
             MainMsg::ToggleQaxServices(on) => {
                 self.snap.qax_services_running = on;
-                self.run_priv_async("qianxin-services", if on { "true" } else { "false" }, ctx);
+                self.run_priv_async(
+                    Probe::System,
+                    "qianxin-services",
+                    if on { "true" } else { "false" },
+                    ctx,
+                );
             }
             MainMsg::BackupSettings => {
                 let title = t("Back up settings");
@@ -420,14 +445,20 @@ impl MainWindow {
                     match backup::import_from(std::path::Path::new(&p)) {
                         Ok(n) => {
                             self.info = Some(format!("{} ({n})", t("Restore settings")));
-                            self.refresh(ctx);
                         }
                         Err(e) => self.error = Some(e),
                     }
+                    self.refreshes.settings_restored();
+                    self.refresh(ctx);
                 }
             }
             MainMsg::CopyDiagnostics => {
-                let diag = build_diagnostics();
+                let done = ctx.completion();
+                std::thread::spawn(move || {
+                    let _ = done.complete(MainMsg::DiagnosticsReady(build_diagnostics()));
+                });
+            }
+            MainMsg::DiagnosticsReady(diag) => {
                 if let Err(e) = clipboard::copy_raw_text(&diag) {
                     self.error = Some(e);
                 } else {

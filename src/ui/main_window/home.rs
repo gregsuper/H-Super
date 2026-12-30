@@ -491,7 +491,7 @@ impl MainWindow {
                 None,
                 c,
             )]));
-        } else if !s.bios_wmi_available {
+        } else if self.refreshes.loaded(Probe::Machine) && !s.bios_wmi_available {
             out.push(grouped_card(vec![info_row(
                 Some("\u{E7BA}"),
                 &t("BIOS WMI driver (HnOsd / HwOsd) not found."),

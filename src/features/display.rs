@@ -2,7 +2,7 @@ use crate::native::registry::{self, H_SUPER_KEY};
 use crate::native::win32::{self, DisplayInfo};
 use serde::Serialize;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayState {
     pub info: Option<DisplayInfo>,

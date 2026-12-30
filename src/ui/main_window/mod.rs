@@ -2,6 +2,7 @@ mod home;
 mod input_display;
 mod metrics;
 mod power_cooling;
+mod refresh;
 mod system_tools;
 
 use crate::features::{
@@ -13,7 +14,8 @@ use crate::i18n::{t, tf};
 use crate::maintenance::{autostart, backup};
 use crate::native::{registry, win32};
 use crate::reactor::build_diagnostics;
-use crate::state::{collect_snapshot, read_appearance, AppSnapshot};
+use crate::state::probes::{Probe, Reading};
+use crate::state::{read_appearance, read_hotkeys, AppSnapshot};
 use crate::ui::osd_window;
 use crate::ui::widgets::*;
 use std::cell::RefCell;
@@ -36,11 +38,10 @@ pub(super) fn is_scrolling_recently() -> bool {
     })
 }
 
-/// Event-driven wakeup for MainWindow when a WMI key or power event changes state (0% idle CPU).
-pub fn notify_external_refresh() {
+pub fn notify_binds_changed() {
     MAIN_SENDER.with(|s| {
         if let Some(tx) = s.borrow().as_ref() {
-            let _ = tx.send(MainMsg::ExternalRefresh);
+            let _ = tx.send(MainMsg::BindsChanged);
         }
     });
 }
@@ -108,7 +109,8 @@ pub struct MainInput {
 pub enum MainMsg {
     Navigate(Option<String>),
     TickSensors,
-    ExternalRefresh,
+    BindsChanged,
+    MeasurementsReady,
     MetricsTick,
     MetricsDeferredTick,
     // Keep awake
@@ -207,6 +209,7 @@ pub enum MainMsg {
         physical_index: usize,
         percent: u32,
     },
+    BrightnessDone(String, usize, Result<u32, String>),
     ColorMode(&'static str),
     ToggleNativeWhite(bool),
     ToggleExternalOnly(bool),
@@ -245,6 +248,7 @@ pub enum MainMsg {
         temp: u32,
         cpu: u32,
     },
+    GpuPowerDone(Result<(u32, u32, u32), String>),
     NvFpsLimit(u32),
     NvPowerMode(&'static str),
     RebootNow,
@@ -318,17 +322,19 @@ pub enum MainMsg {
     BackupSettings,
     RestoreSettings,
     CopyDiagnostics,
+    DiagnosticsReady(String),
     ToggleUpdateCheck(bool),
     CheckUpdates,
     UpdatesDone(Result<crate::maintenance::updater::ReleaseCheck, String>),
     OpenUpdateRelease,
     OpenRepository,
-    PrivDone(&'static str, Result<(), String>),
+    PrivDone(Probe, &'static str, Result<(), String>),
     OpenUninstall,
 }
 
 pub struct MainWindow {
     snap: AppSnapshot,
+    refreshes: refresh::Refresh,
     page: String,
     last_seq: u64,
     last_nav_seq: u64,
@@ -367,11 +373,8 @@ impl Drop for MainWindow {
     fn drop(&mut self) {
         custom_binds::cancel_capture();
         MAIN_SENDER.with(|s| *s.borrow_mut() = None);
-        std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            win32::trim_working_set();
-            win32::set_efficiency_mode(true);
-        });
+        win32::set_efficiency_mode(true);
+        win32::trim_working_set();
     }
 }
 
@@ -411,7 +414,8 @@ impl Component for MainWindow {
                 None => (None, None),
             };
         let mut this = Self {
-            snap: collect_snapshot(true),
+            snap: AppSnapshot::initial(),
+            refreshes: refresh::Refresh::default(),
             page: initial_page,
             last_seq: input.refresh_seq,
             last_nav_seq: input.nav_seq,
@@ -445,36 +449,29 @@ impl Component for MainWindow {
             scroll_ref,
             _scroll_obs,
         };
-        if this.page == "drivers" {
-            this.start_drivers(ctx);
-        }
+        this.refreshes.request(Probe::Machine, false, ctx);
+        this.load_page(ctx);
+        this.refreshes.request(Probe::Controls, false, ctx);
         this
     }
 
-    fn update(&mut self, msg: MainMsg, ctx: &ComponentContext<Self>) {
-        if ctx.input().nav_seq != self.last_nav_seq {
-            self.last_nav_seq = ctx.input().nav_seq;
-            if let Some(p) = &ctx.input().start_page {
-                if *p != self.page {
-                    self.page = p.clone();
-                    if self.page == "drivers"
-                        && self.driver_catalog.is_none()
-                        && !self.drivers_loading
-                    {
-                        self.start_drivers(ctx);
-                    }
-                }
+    fn input_changed(&mut self, input: &MainInput, ctx: &ComponentContext<Self>) {
+        let navigating = input.nav_seq != self.last_nav_seq;
+        if navigating {
+            self.last_nav_seq = input.nav_seq;
+            if let Some(page) = &input.start_page {
+                self.page.clone_from(page);
             }
         }
-        if ctx.input().refresh_seq != self.last_seq {
-            self.last_seq = ctx.input().refresh_seq;
-            self.snap = collect_snapshot(false);
+        if navigating || (input.refresh_seq != self.last_seq && win32::is_app_foreground()) {
+            self.load_page(ctx);
         }
+    }
 
+    fn update(&mut self, msg: MainMsg, ctx: &ComponentContext<Self>) {
         match msg {
-            MainMsg::ExternalRefresh => {
-                self.snap = collect_snapshot(false);
-            }
+            MainMsg::MeasurementsReady => self.measured(ctx),
+            MainMsg::BindsChanged => self.snap.hotkeys.custom_binds = custom_binds::read_state(),
             MainMsg::MetricsTick => {
                 if self.page != "metrics" {
                     return;
@@ -506,51 +503,30 @@ impl Component for MainWindow {
                 self.snap.metrics = crate::features::metrics::read_state();
             }
             MainMsg::Navigate(Some(tag)) => {
+                if self.page == tag {
+                    return;
+                }
                 self.page = tag;
                 self.error = None;
                 self.info = None;
-                if self.page == "drivers" && self.driver_catalog.is_none() && !self.drivers_loading
-                {
-                    self.start_drivers(ctx);
-                } else if self.page == "metrics" {
-                    self.snap.power = win32::get_power_state();
-                    self.snap.sensors = crate::hardware::sensors::read_all();
-                    self.snap.metrics = crate::features::metrics::read_state();
-                }
+                self.load_page(ctx);
             }
             MainMsg::Navigate(None) => {}
             MainMsg::TickSensors => {
-                let active_sensor_view = matches!(self.page.as_str(), "home" | "cooling" | "gpu")
-                    && win32::is_app_foreground();
-                let next_delay = if active_sensor_view {
-                    self.snap = collect_snapshot(true);
-                    Duration::from_secs(3)
-                } else {
-                    if !win32::is_app_foreground() {
-                        win32::set_efficiency_mode(true);
-                        win32::trim_working_set();
+                let active = win32::is_app_foreground();
+                let polling = active && refresh::polls(&self.page);
+                if active && !is_scrolling_recently() {
+                    if ctx.input().refresh_seq != self.last_seq {
+                        self.load_page(ctx);
+                    } else if polling {
+                        self.sample(ctx);
                     }
-                    Duration::from_secs(10)
-                };
+                }
+                let next_delay = Duration::from_secs(if polling { 3 } else { 10 });
                 self.sensor_timer = Some(ctx.set_timeout(next_delay, MainMsg::TickSensors));
             }
-            MainMsg::PrivDone(action, res) => {
-                if action == "gpu-power" {
-                    self.gpu_power_pending = false;
-                    match res {
-                        Ok(()) => {
-                            self.error = None;
-                            self.snap.gpu_oc = crate::features::gpu_oc::read_state();
-                        }
-                        Err(e) => {
-                            crate::maintenance::logger::warn(&format!(
-                                "PrivDone({action}) failed: {e}"
-                            ));
-                            self.error = Some(t(&e));
-                        }
-                    }
-                    return;
-                }
+            MainMsg::PrivDone(probe, action, res) => {
+                self.refreshes.end_write(probe);
                 match res {
                     Ok(()) => self.error = None,
                     Err(e) => {
@@ -604,6 +580,7 @@ impl Component for MainWindow {
             | MainMsg::GpuOcDone(_)
             | MainMsg::ToggleGpuOcBoot(_)
             | MainMsg::GpuPowerLimits { .. }
+            | MainMsg::GpuPowerDone(_)
             | MainMsg::NvFpsLimit(_)
             | MainMsg::NvPowerMode(_)
             | MainMsg::ResetGpuDriver
@@ -623,13 +600,6 @@ impl Component for MainWindow {
             | MainMsg::HotkeyChooseProgram(_)
             | MainMsg::HotkeyProgramPicked { .. }
             | MainMsg::ToggleHotkeyMore(_)
-            | MainMsg::ToggleCustomBinds(_)
-            | MainMsg::StartCustomBindCapture(_)
-            | MainMsg::CancelCustomBindCapture
-            | MainMsg::CustomBindActionChanged { .. }
-            | MainMsg::CustomBindProgramPicked { .. }
-            | MainMsg::RemoveCustomBind(_)
-            | MainMsg::AddNumpadMediaPack
             | MainMsg::TouchpadVibration(_)
             | MainMsg::TouchpadPress(_)
             | MainMsg::TouchpadBrightnessEdge(_)
@@ -644,6 +614,7 @@ impl Component for MainWindow {
             | MainMsg::ToggleSkipAutoRateFullscreen(_)
             | MainMsg::ToggleSyncExternalBrightness(_)
             | MainMsg::ExternalMonitorBrightness { .. }
+            | MainMsg::BrightnessDone(..)
             | MainMsg::ColorMode(_)
             | MainMsg::ToggleNativeWhite(_)
             | MainMsg::ToggleAdaptiveBrightness(_)
@@ -655,13 +626,23 @@ impl Component for MainWindow {
             | MainMsg::ResetIccProfile
             | MainMsg::ToggleExternalOnly(_)
             | MainMsg::ShowBlackCurtain) => self.handle_input_display(m, ctx),
+            m @ (MainMsg::ToggleCustomBinds(_)
+            | MainMsg::StartCustomBindCapture(_)
+            | MainMsg::CancelCustomBindCapture
+            | MainMsg::CustomBindActionChanged { .. }
+            | MainMsg::CustomBindProgramPicked { .. }
+            | MainMsg::RemoveCustomBind(_)
+            | MainMsg::AddNumpadMediaPack) => {
+                self.handle_input_display(m, ctx);
+                self.snap.hotkeys.custom_binds = custom_binds::read_state();
+            }
             m @ (MainMsg::ToggleHwinfoExport(_)
             | MainMsg::MetricsCsvFlushChanged(_)
             | MainMsg::ToggleMetricsRecording
             | MainMsg::MetricsToggleCompact(_)
             | MainMsg::MetricsInterval(_)
             | MainMsg::OpenMetricsFolder
-            | MainMsg::ClearMetricsHistory) => self.handle_metrics(m),
+            | MainMsg::ClearMetricsHistory) => self.handle_metrics(m, ctx),
             m @ (MainMsg::KeepAwakeChoice(_)
             | MainMsg::ToggleKeepScreenOn(_)
             | MainMsg::ToggleKeepAppsActive(_)
@@ -710,6 +691,7 @@ impl Component for MainWindow {
             | MainMsg::RestoreSettings
             | MainMsg::RestoreSettingsPicked(_)
             | MainMsg::CopyDiagnostics
+            | MainMsg::DiagnosticsReady(_)
             | MainMsg::ToggleUpdateCheck(_)
             | MainMsg::CheckUpdates
             | MainMsg::UpdatesDone(_)
@@ -948,18 +930,25 @@ impl MainWindow {
         }
     }
 
-    fn run_priv_async(&mut self, action: &'static str, arg: &str, ctx: &ComponentContext<Self>) {
+    fn run_priv_async(
+        &mut self,
+        probe: Probe,
+        action: &'static str,
+        arg: &str,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.refreshes.begin_write(probe);
         self.error = None;
         let arg_owned = arg.to_string();
         let done = ctx.completion();
         std::thread::spawn(move || {
             let res = privileged::run_action(action, &arg_owned, true);
-            let _ = done.complete(MainMsg::PrivDone(action, res));
+            let _ = done.complete(MainMsg::PrivDone(probe, action, res));
         });
     }
 
     fn refresh(&mut self, ctx: &ComponentContext<Self>) {
-        self.snap = collect_snapshot(false);
+        self.refreshes.invalidate_settings(&self.page);
         ctx.input().on_refresh.call(());
     }
 
@@ -973,7 +962,9 @@ impl MainWindow {
     }
 
     fn render_page(&self, ctx: &mut ViewContext<Self>, c: UiColors) -> Vec<View> {
-        let s = &self.snap;
+        if !self.refreshes.ready(&self.page) {
+            return vec![ProgressRing::new().is_active(true).into()];
+        }
         match self.page.as_str() {
             "home" => self.render_home(ctx, c),
             "awake" => self.render_keep_awake(ctx, c),
@@ -990,10 +981,7 @@ impl MainWindow {
             "clipboard" => self.render_clipboard(ctx, c),
             "drivers" => self.render_drivers(ctx, c),
             "system" => self.render_system(ctx, c),
-            _ => {
-                let _ = s;
-                Vec::new()
-            }
+            _ => Vec::new(),
         }
     }
 }

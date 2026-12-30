@@ -37,7 +37,7 @@ const ADAPTBRIGHT: GUID = GUID::from_u128(0xfbd9aa66_9553_4097_ba44_ed6e9d65eab8
 
 pub const GAMING_FREQ_CAP_MHZ: u32 = 3600;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerTuningState {
     /// "full" | "gaming" | "efficient" | "off"

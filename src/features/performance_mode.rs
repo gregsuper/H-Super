@@ -1,6 +1,5 @@
 use crate::hardware::bios::{self, BiosError};
 use crate::native::registry::{self, H_SUPER_KEY};
-use crate::native::win32;
 
 const GROUP: u8 = 0x04;
 const READ_CMD: u8 = 0x0E;
@@ -24,23 +23,28 @@ pub fn encode_state(state: &str) -> Result<u8, String> {
     }
 }
 
-pub fn sync_from_bios() -> Option<String> {
-    if !win32::is_elevated() {
-        return None;
-    }
-    match bios::run(bios::command(GROUP, READ_CMD, &[])) {
-        Ok(reply) => {
-            let state = bios::byte(&reply, 1).and_then(decode_state)?;
+pub fn read_from_bios() -> Result<Option<&'static str>, BiosError> {
+    bios::run(bios::command(GROUP, READ_CMD, &[]))
+        .map(|reply| bios::byte(&reply, 1).and_then(decode_state))
+}
+
+pub fn publish_bios_mode(mode: &Result<Option<&str>, BiosError>) {
+    match mode {
+        Ok(Some(state)) => {
             let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Performance.Supported", Some(true));
             store_known_state(state);
-            Some(state.to_string())
         }
         Err(BiosError::Refused(_, _)) => {
             let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Performance.Supported", Some(false));
-            None
         }
-        Err(_) => None,
+        _ => {}
     }
+}
+
+pub fn sync_from_bios() -> Option<String> {
+    let mode = read_from_bios();
+    publish_bios_mode(&mode);
+    mode.ok().flatten().map(str::to_string)
 }
 
 pub fn set_state(state: &str) -> Result<(), String> {

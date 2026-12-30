@@ -5,7 +5,7 @@ use crate::hardware::privileged;
 use crate::i18n::{t, tf};
 use crate::maintenance::{autostart, installer};
 use crate::native::{registry, win32};
-use crate::state::collect_snapshot;
+use crate::state::AppSnapshot;
 use crate::ui::clipboard_window;
 use crate::ui::main_window::{MainInput, MainWindow};
 use crate::ui::osd_window;
@@ -44,6 +44,7 @@ const WM_APP_SYNC_KB_HOOK: u32 = WM_USER + 15;
 const WM_APP_REPLAY_TAP: u32 = WM_USER + 16;
 const WM_APP_TOGGLE_WIN_LOCK: u32 = WM_USER + 17;
 const WM_APP_METRICS_TICK: u32 = WM_USER + 18;
+const WM_APP_BINDS_CHANGED: u32 = WM_USER + 19;
 const TIMER_SCHEDULE: usize = 1;
 
 static MSG_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -236,7 +237,13 @@ pub fn notify_osd() {
 }
 
 pub fn build_diagnostics() -> String {
-    let s = collect_snapshot(true);
+    let mut s = AppSnapshot::initial();
+    s.specs = crate::hardware::specs::read_specs();
+    s.sensors = crate::hardware::sensors::read_all();
+    s.battery_watts = crate::native::wmi::query_battery_watts();
+    s.battery_health = win32::read_battery_health();
+    s.read_control_settings();
+    s.performance.windows_mode = win32::get_power_overlay_mode().map(str::to_string);
     let mut out = String::new();
     out.push_str(&format!(
         "H-Super v{} (elevated={})\n",
@@ -392,7 +399,6 @@ impl Application for HSuperApp {
                     self.keepalive_open = false;
                 }
                 clipboard_window::refresh_if_open();
-                crate::ui::main_window::notify_external_refresh();
             }
             AppMsg::MaintenanceExit => fast_exit(true),
             AppMsg::Exit => {
@@ -935,7 +941,7 @@ fn init_win32_event_bridge() {
     crate::features::custom_binds::register_ui_refresh(move || unsafe {
         let _ = PostMessageW(
             HWND(hwnd_raw as *mut _),
-            WM_APP_REFRESH,
+            WM_APP_BINDS_CHANGED,
             WPARAM(0),
             LPARAM(0),
         );
@@ -1214,6 +1220,10 @@ unsafe extern "system" fn bridge_wnd_proc(
         }
         WM_APP_REFRESH => {
             send_app(AppMsg::Refresh);
+            LRESULT(0)
+        }
+        WM_APP_BINDS_CHANGED => {
+            crate::ui::main_window::notify_binds_changed();
             LRESULT(0)
         }
         WM_APP_METRICS_TICK => {

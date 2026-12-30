@@ -30,6 +30,7 @@ impl MainWindow {
                 self.run_priv("lid-power-on", val, ctx);
             }
             MainMsg::ChargePreset(preset) => {
+                self.refreshes.begin_write(Probe::Controls);
                 // Optimistically update UI immediately; BIOS Off preset sleeps 1s in background
                 self.snap.charge.current = Some(preset.to_string());
                 self.snap.charge.chosen = Some(preset.to_string());
@@ -44,6 +45,7 @@ impl MainWindow {
                 });
             }
             MainMsg::ChargePresetDone { preset: _, res } => {
+                self.refreshes.end_write(Probe::Controls);
                 if let Err(e) = res {
                     self.error = Some(t(&e));
                 } else {
@@ -52,6 +54,7 @@ impl MainWindow {
                 self.refresh(ctx);
             }
             MainMsg::ToggleChargeOnce(on) => {
+                self.refreshes.begin_write(Probe::Controls);
                 // Optimistically flip the switch immediately so it never freezes for 2-3s
                 self.snap.charge.once = on;
                 let pl = win32::get_power_state().plugged_in;
@@ -62,6 +65,7 @@ impl MainWindow {
                 });
             }
             MainMsg::ChargeOnceDone(res) => {
+                self.refreshes.end_write(Probe::Controls);
                 if let Err(e) = res {
                     self.error = Some(t(&e));
                 } else {
@@ -130,7 +134,7 @@ impl MainWindow {
             }
             MainMsg::PerfMode(val) => {
                 self.snap.performance.honor_mode = val.to_string();
-                self.run_priv_async("performance-mode", val, ctx);
+                self.run_priv_async(Probe::Controls, "performance-mode", val, ctx);
             }
             MainMsg::WinPowerMode(val) => {
                 if let Err(e) = win32::set_power_overlay_mode(val) {
@@ -184,6 +188,7 @@ impl MainWindow {
                 ) {
                     self.error = Some(e);
                 } else {
+                    self.snap.power_tuning.auto_saver_enabled = on;
                     self.error = None;
                     self.refresh(ctx);
                 }
@@ -197,6 +202,7 @@ impl MainWindow {
                 ) {
                     self.error = Some(e);
                 } else {
+                    self.snap.power_tuning.auto_saver_disable_turbo = on;
                     self.error = None;
                     self.refresh(ctx);
                 }
@@ -210,6 +216,7 @@ impl MainWindow {
                 ) {
                     self.error = Some(e);
                 } else {
+                    self.snap.power_tuning.auto_saver_dim_delta = delta;
                     self.error = None;
                     self.refresh(ctx);
                 }
@@ -265,7 +272,12 @@ impl MainWindow {
             }
             MainMsg::ToggleFanFull(on) => {
                 self.snap.cooling.fan_full = on;
-                self.run_priv_async("fan-full", if on { "true" } else { "false" }, ctx);
+                self.run_priv_async(
+                    Probe::Controls,
+                    "fan-full",
+                    if on { "true" } else { "false" },
+                    ctx,
+                );
                 osd_window::post_popup(
                     osd_window::PopupIcon::Info,
                     t(if on { "Turbo fan on" } else { "Turbo fan off" }),
@@ -275,14 +287,24 @@ impl MainWindow {
             }
             MainMsg::ToggleFanClean(on) => {
                 self.snap.cooling.fan_clean_active = on;
-                self.run_priv_async("fan-clean", if on { "true" } else { "false" }, ctx);
+                self.run_priv_async(
+                    Probe::Controls,
+                    "fan-clean",
+                    if on { "true" } else { "false" },
+                    ctx,
+                );
             }
             MainMsg::ToggleCustomCurve(on) => {
                 self.snap.cooling.custom_curve_enabled = on;
                 if on {
                     self.snap.cooling.fan_full = false;
                 }
-                self.run_priv_async("fan-custom", if on { "true" } else { "false" }, ctx);
+                self.run_priv_async(
+                    Probe::Controls,
+                    "fan-custom",
+                    if on { "true" } else { "false" },
+                    ctx,
+                );
             }
             MainMsg::FanPreset(preset) => {
                 self.snap.cooling.curve_preset = preset.to_string();
@@ -293,7 +315,7 @@ impl MainWindow {
                     "cool" => crate::features::cooling::COOL_CURVE,
                     _ => crate::features::cooling::DEFAULT_CURVE,
                 };
-                self.run_priv_async("fan-preset", preset, ctx);
+                self.run_priv_async(Probe::Controls, "fan-preset", preset, ctx);
             }
             MainMsg::FanCurvePoint { idx, value } => {
                 if idx < 10 {
@@ -302,7 +324,7 @@ impl MainWindow {
                     self.snap.cooling.curve_cpu = crate::features::cooling::sanitize_curve(pts);
                     self.snap.cooling.curve_preset = "custom".to_string();
                     let arg = format!("{idx}:{value}");
-                    self.run_priv_async("fan-point", &arg, ctx);
+                    self.run_priv_async(Probe::Controls, "fan-point", &arg, ctx);
                 }
             }
             MainMsg::RunFanDiagnostics => {
@@ -338,6 +360,7 @@ impl MainWindow {
                     return;
                 }
                 self.gpu_switching = true;
+                self.refreshes.begin_write(Probe::Controls);
                 self.error = None;
                 self.info = None;
                 let done = ctx.completion();
@@ -347,6 +370,7 @@ impl MainWindow {
                 });
             }
             MainMsg::GpuModeDone(res) => {
+                self.refreshes.end_write(Probe::Controls);
                 self.gpu_switching = false;
                 match res {
                     Ok(needs_reboot) => {
@@ -362,6 +386,9 @@ impl MainWindow {
                 }
             }
             MainMsg::GpuOcClocks { core, mem } => {
+                if self.gpu_oc_timer.is_none() && !self.gpu_oc_in_flight {
+                    self.refreshes.begin_write(Probe::Graphics);
+                }
                 let c_mhz = core.clamp(
                     crate::features::gpu_oc::CORE_MIN_MHZ,
                     crate::features::gpu_oc::CORE_MAX_MHZ,
@@ -395,18 +422,20 @@ impl MainWindow {
                     self.dispatch_gpu_oc(q_core, q_mem, ctx);
                     return;
                 }
+                self.refreshes.end_write(Probe::Graphics);
                 match res {
                     Ok(()) => self.error = None,
                     Err(e) => {
                         crate::maintenance::logger::warn(&format!("GpuOcDone failed: {e}"));
                         self.error = Some(t(&e));
-                        self.snap.gpu_oc = crate::features::gpu_oc::read_state();
+                        self.refreshes.request(Probe::Graphics, true, ctx);
                     }
                 }
             }
             MainMsg::ToggleGpuOcBoot(on) => {
                 crate::features::gpu_oc::set_apply_on_boot(on);
                 self.snap.gpu_oc.apply_on_boot = on;
+                self.refreshes.invalidate_settings(&self.page);
             }
             MainMsg::GpuPowerLimits { tgp, temp, cpu } => {
                 if self.gpu_power_pending || self.gpu_switching {
@@ -421,16 +450,38 @@ impl MainWindow {
                     return;
                 }
                 self.gpu_power_pending = true;
-                self.run_priv_async("gpu-power", &format!("{tgp},{temp},{cpu}"), ctx);
+                self.refreshes.begin_write(Probe::Graphics);
+                self.error = None;
+                let done = ctx.completion();
+                std::thread::spawn(move || {
+                    let result =
+                        privileged::run_action("gpu-power", &format!("{tgp},{temp},{cpu}"), true)
+                            .map(|()| (tgp, temp, cpu));
+                    let _ = done.complete(MainMsg::GpuPowerDone(result));
+                });
+            }
+            MainMsg::GpuPowerDone(result) => {
+                self.refreshes.end_write(Probe::Graphics);
+                self.gpu_power_pending = false;
+                match result {
+                    Ok(limits) => {
+                        let gpu = &mut self.snap.gpu_oc;
+                        (gpu.max_tgp_w, gpu.max_temp_c, gpu.cpu_wattage_w) = limits;
+                    }
+                    Err(e) => {
+                        crate::maintenance::logger::warn(&format!("GPU power limits failed: {e}"));
+                        self.error = Some(t(&e));
+                    }
+                }
             }
             MainMsg::NvFpsLimit(fps) => {
                 self.snap.gpu_oc.fps_limit = fps;
                 let arg = fps.to_string();
-                self.run_priv_async("nv-fps-limit", &arg, ctx);
+                self.run_priv_async(Probe::Graphics, "nv-fps-limit", &arg, ctx);
             }
             MainMsg::NvPowerMode(mode) => {
                 self.snap.gpu_oc.nv_power_mode = mode.to_string();
-                self.run_priv_async("nv-power-mode", mode, ctx);
+                self.run_priv_async(Probe::Graphics, "nv-power-mode", mode, ctx);
             }
             MainMsg::ResetGpuDriver => {
                 if let Err(e) = win32::reset_gpu_driver() {

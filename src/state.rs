@@ -1,11 +1,12 @@
-use crate::features::{devices, display, keep_awake, keyboard_light, performance_mode, touchpad};
+use crate::features::{devices, display, keep_awake, keyboard_light, performance_mode};
 use crate::hardware::{sensors, specs};
-use crate::maintenance::autostart;
 use crate::native::registry::{self, H_SUPER_KEY};
-use crate::native::{win32, wmi};
+use crate::native::win32;
 use serde::Serialize;
 
-#[derive(Debug, Clone, Serialize)]
+pub mod probes;
+
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChargeState {
     pub current: Option<String>,
@@ -15,7 +16,7 @@ pub struct ChargeState {
     pub turbo_enabled: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyboardState {
     pub supported: bool,
@@ -46,7 +47,7 @@ pub struct HotkeysState {
     pub custom_binds: crate::features::custom_binds::CustomBindsState,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TouchpadState {
     pub present: bool,
@@ -58,7 +59,7 @@ pub struct TouchpadState {
     pub window_corners: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoundState {
     pub spatial_supported: bool,
@@ -68,7 +69,7 @@ pub struct SoundState {
     pub outputs: Vec<crate::features::audio::AudioEndpoint>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PerformanceState {
     pub honor_supported: bool,
@@ -77,7 +78,7 @@ pub struct PerformanceState {
     pub windows_mode: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPreferences {
     pub elevated: bool,
@@ -108,6 +109,7 @@ pub struct AppSnapshot {
     pub hotkeys: HotkeysState,
     pub touchpad: TouchpadState,
     pub display: display::DisplayState,
+    pub hdr_active: bool,
     pub external_monitors: Vec<crate::features::external_display::ExternalMonitor>,
     pub sync_external_brightness: bool,
     pub dps_disabled: bool,
@@ -204,123 +206,101 @@ pub fn write_appearance(theme: &str, backdrop: &str) -> Result<(String, String, 
     Ok((t.to_string(), b.to_string(), resolved_dark(t)))
 }
 
-fn external_monitor_cache() -> &'static std::sync::Mutex<(
-    Vec<crate::features::external_display::ExternalMonitor>,
-    Option<std::time::Instant>,
-)> {
-    use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<
-        Mutex<(
-            Vec<crate::features::external_display::ExternalMonitor>,
-            Option<std::time::Instant>,
-        )>,
-    > = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new((Vec::new(), None)))
-}
-
-fn external_monitors_for(
-    include_sensors: bool,
-) -> Vec<crate::features::external_display::ExternalMonitor> {
-    let mut g = external_monitor_cache().lock().unwrap();
-    if include_sensors
-        || g.1
-            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30))
-    {
-        g.0 = crate::features::external_display::probe_all();
-        g.1 = Some(std::time::Instant::now());
+impl AppSnapshot {
+    pub fn initial() -> Self {
+        let mut snapshot = Self {
+            specs: Default::default(),
+            power: win32::get_power_state(),
+            battery_watts: None,
+            battery_health: None,
+            sensors: sensors::SensorSnapshot {
+                elevated: win32::is_elevated(),
+                ..Default::default()
+            },
+            charge: Default::default(),
+            keyboard: Default::default(),
+            hotkeys: read_hotkeys(),
+            touchpad: Default::default(),
+            display: Default::default(),
+            hdr_active: false,
+            external_monitors: Vec::new(),
+            sync_external_brightness: false,
+            dps_disabled: false,
+            oem_services_active: false,
+            qax_services_installed: false,
+            qax_services_running: false,
+            sound: Default::default(),
+            camera_off: false,
+            mic_muted: None,
+            touchscreen_supported: devices::is_touchscreen_supported(),
+            touchscreen_off: false,
+            touchpad_enabled: false,
+            touchpad_disable_with_mouse: false,
+            wifi_enabled: None,
+            vbs_enabled: false,
+            osd_enabled: false,
+            bios_wmi_available: false,
+            lid_keep_ac: false,
+            lid_keep_dc: false,
+            lid_power_on_supported: false,
+            lid_power_on_enabled: false,
+            power_unlock_enabled: false,
+            performance: Default::default(),
+            power_tuning: Default::default(),
+            app_profiles: Default::default(),
+            pc_manager_compat: Default::default(),
+            keep_awake: keep_awake::snapshot(),
+            gpu_mux: Default::default(),
+            cooling: Default::default(),
+            gpu_oc: Default::default(),
+            metrics: crate::features::metrics::read_state(),
+            app: Default::default(),
+        };
+        snapshot.read_preferences();
+        snapshot.read_control_settings();
+        snapshot
     }
-    g.0.clone()
-}
 
-pub fn set_cached_external_brightness(device_name: &str, physical_index: usize, percent: u32) {
-    if let Ok(mut g) = external_monitor_cache().lock() {
-        for m in &mut g.0 {
-            if m.device_name == device_name && m.physical_index == physical_index {
-                m.percent = percent;
-            }
-        }
-    }
-}
-
-fn cached_battery_health() -> Option<win32::BatteryHealth> {
-    use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
-    static CACHE: OnceLock<Mutex<(Option<win32::BatteryHealth>, Option<Instant>)>> =
-        OnceLock::new();
-    let lock = CACHE.get_or_init(|| Mutex::new((None, None)));
-    let mut guard = lock.lock().unwrap();
-    if guard
-        .1
-        .is_none_or(|at| at.elapsed() >= Duration::from_secs(600))
-    {
-        guard.0 = win32::read_battery_health();
-        guard.1 = Some(Instant::now());
-    }
-    guard.0.clone()
-}
-
-fn battery_watts_for(include_sensors: bool) -> Option<f64> {
-    use std::sync::{Mutex, OnceLock};
-    static LAST: OnceLock<Mutex<Option<f64>>> = OnceLock::new();
-    let lock = LAST.get_or_init(|| Mutex::new(None));
-    if include_sensors {
-        let val = wmi::query_battery_watts();
-        *lock.lock().unwrap() = val;
-        val
-    } else {
-        *lock.lock().unwrap()
-    }
-}
-
-fn sensors_for(include_sensors: bool) -> sensors::SensorSnapshot {
-    use std::sync::{Mutex, OnceLock};
-    static LAST: OnceLock<Mutex<Option<sensors::SensorSnapshot>>> = OnceLock::new();
-    let lock = LAST.get_or_init(|| Mutex::new(None));
-    if include_sensors {
-        let s = sensors::read_all();
-        *lock.lock().unwrap() = Some(s.clone());
-        s
-    } else if let Some(mut cached) = lock.lock().unwrap().clone() {
-        cached.cpu_load_pct = win32::read_cpu_load_percent().or(cached.cpu_load_pct);
-        cached.gpu_temp_c = specs::read_gpu_temp().or(cached.gpu_temp_c);
-        cached
-    } else {
-        sensors::SensorSnapshot {
+    pub fn read_preferences(&mut self) {
+        let (theme, backdrop, effective_dark) = read_appearance();
+        let language = registry::read_hkcu_string(H_SUPER_KEY, "App.Language")
+            .unwrap_or_else(|| "Auto".to_string());
+        self.app = AppPreferences {
             elevated: win32::is_elevated(),
-            cpu_load_pct: win32::read_cpu_load_percent(),
-            gpu_temp_c: specs::read_gpu_temp(),
-            ..Default::default()
-        }
+            autostart: self.app.autostart,
+            language,
+            theme,
+            effective_dark,
+            backdrop,
+            tray_menu_style: read_tray_menu_style(),
+            clipboard_enabled: crate::features::clipboard::is_enabled(),
+            clipboard_max_items: crate::features::clipboard::max_items(),
+            installed: crate::maintenance::installer::is_installed(),
+            is_installed_copy: crate::maintenance::installer::is_installed_copy(),
+            update_check: registry::read_hkcu_flag(H_SUPER_KEY, "App.UpdateCheck").unwrap_or(true),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        self.sync_external_brightness = crate::features::external_display::is_sync_enabled();
+        self.sound.spatial_supported = devices::is_spatial_audio_supported();
+        self.sound.spatial_audio = devices::is_spatial_audio();
+        self.camera_off = devices::is_camera_off();
+        self.touchscreen_off = devices::is_touchscreen_disabled().unwrap_or(false);
+        self.touchpad_disable_with_mouse = devices::is_touchpad_disable_with_mouse();
+        self.vbs_enabled = devices::is_vbs_enabled();
+        self.osd_enabled = crate::ui::osd_window::is_osd_enabled();
+        self.power_unlock_enabled = devices::is_power_unlock_enabled();
     }
-}
 
-pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
-    let sensor_data = sensors_for(include_sensors);
-    let bat_w = battery_watts_for(include_sensors);
-
-    let (theme, backdrop, effective_dark) = read_appearance();
-    let language = registry::read_hkcu_string(H_SUPER_KEY, "App.Language")
-        .unwrap_or_else(|| "Auto".to_string());
-    let (lid_keep_ac, lid_keep_dc) = win32::get_lid_keep_running();
-    let (charge_turbo_supported, charge_turbo_enabled) =
-        crate::features::charge_limit::read_charge_turbo();
-    let (lid_power_on_supported, lid_power_on_enabled) = devices::read_lid_power_on();
-
-    AppSnapshot {
-        specs: specs::read_specs(),
-        power: win32::get_power_state(),
-        battery_watts: bat_w,
-        battery_health: cached_battery_health(),
-        sensors: sensor_data,
-        charge: ChargeState {
+    pub fn read_control_settings(&mut self) {
+        self.charge = ChargeState {
             current: registry::read_hkcu_string(H_SUPER_KEY, "Charge.Current"),
             chosen: registry::read_hkcu_string(H_SUPER_KEY, "Charge.Chosen"),
             once: registry::read_hkcu_flag(H_SUPER_KEY, "Charge.Once").unwrap_or(false),
-            turbo_supported: charge_turbo_supported,
-            turbo_enabled: charge_turbo_enabled,
-        },
-        keyboard: KeyboardState {
-            supported: keyboard_light::is_supported(),
+            turbo_supported: self.charge.turbo_supported,
+            turbo_enabled: self.charge.turbo_enabled,
+        };
+        self.keyboard = KeyboardState {
+            supported: self.keyboard.supported,
             current: registry::read_hkcu_string(H_SUPER_KEY, "Light.Current"),
             chosen: registry::read_hkcu_string(H_SUPER_KEY, "Light.Chosen"),
             auto_supported: registry::read_hkcu_flag(H_SUPER_KEY, "Light.AutoSupported")
@@ -336,24 +316,9 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
                 .unwrap_or_else(|| "Dim".to_string()),
             off_on_lock: keyboard_light::is_off_on_lock(),
             off_on_low_battery: keyboard_light::is_off_on_low_battery(),
-        },
-        hotkeys: HotkeysState {
-            fn_mode: registry::read_hkcu_string(H_SUPER_KEY, "Keys.FnMode"),
-            f10_action: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F10")
-                .unwrap_or_else(|| "HSuper".to_string()),
-            f10_command: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F10Command"),
-            f11_action: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F11")
-                .unwrap_or_else(|| "ClipboardSidebar".to_string()),
-            f11_command: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F11Command"),
-            f12_action: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F12")
-                .unwrap_or_else(|| "Snipping".to_string()),
-            f12_command: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F12Command"),
-            f11_f12_supported: crate::features::hotkeys::f11_f12_supported(),
-            win_lock: crate::features::win_key_lock::read_state(),
-            custom_binds: crate::features::custom_binds::read_state(),
-        },
-        touchpad: TouchpadState {
-            present: touchpad::is_present(),
+        };
+        self.touchpad = TouchpadState {
+            present: self.touchpad.present,
             vibration: registry::read_hkcu_string(H_SUPER_KEY, "Touchpad.Vibration"),
             press_sensitivity: registry::read_hkcu_string(H_SUPER_KEY, "Touchpad.PressSensitivity"),
             brightness_edge: registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.Edge.Brightness")
@@ -364,66 +329,35 @@ pub fn collect_snapshot(include_sensors: bool) -> AppSnapshot {
                 .unwrap_or(false),
             window_corners: registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.WindowCorners")
                 .unwrap_or(false),
-        },
-        display: display::read_state(),
-        external_monitors: external_monitors_for(include_sensors),
-        sync_external_brightness: crate::features::external_display::is_sync_enabled(),
-        dps_disabled: win32::is_service_disabled("DPS"),
-        oem_services_active: crate::maintenance::installer::is_oem_services_active(),
-        qax_services_installed: crate::maintenance::installer::is_security_services_installed(),
-        qax_services_running: crate::maintenance::installer::is_security_services_running(),
-        sound: SoundState {
-            spatial_supported: devices::is_spatial_audio_supported(),
-            spatial_audio: devices::is_spatial_audio(),
-            mic_scene_supported: crate::features::audio::is_mic_scene_supported(),
-            mic_scene: crate::features::audio::read_mic_scene(),
-            outputs: crate::features::audio::list_output_endpoints(),
-        },
-        camera_off: devices::is_camera_off(),
-        mic_muted: devices::is_mic_muted(),
-        touchscreen_supported: devices::is_touchscreen_supported(),
-        touchscreen_off: devices::is_touchscreen_disabled().unwrap_or(false),
-        touchpad_enabled: devices::is_touchpad_enabled(),
-        touchpad_disable_with_mouse: devices::is_touchpad_disable_with_mouse(),
-        wifi_enabled: devices::is_wifi_enabled(),
-        vbs_enabled: devices::is_vbs_enabled(),
-        osd_enabled: crate::ui::osd_window::is_osd_enabled(),
-        bios_wmi_available: crate::hardware::bios::is_wmi_present(),
-        lid_keep_ac,
-        lid_keep_dc,
-        lid_power_on_supported,
-        lid_power_on_enabled,
-        power_unlock_enabled: devices::is_power_unlock_enabled(),
-        performance: PerformanceState {
+        };
+        self.performance = PerformanceState {
             honor_supported: registry::read_hkcu_flag(H_SUPER_KEY, "Performance.Supported")
                 .unwrap_or(true),
-            hunter_supported: performance_mode::is_hunter_supported(),
-            honor_mode: performance_mode::current_stored_state().to_string(),
-            windows_mode: win32::get_power_overlay_mode().map(|s| s.to_string()),
-        },
-        power_tuning: crate::features::power_tuning::read_state(),
-        app_profiles: crate::features::app_profiles::read_state(),
-        pc_manager_compat: crate::features::pc_manager_compat::read_state(),
-        keep_awake: keep_awake::snapshot(),
-        gpu_mux: devices::read_gpu_mux_status(),
-        cooling: crate::features::cooling::read_state(),
-        gpu_oc: crate::features::gpu_oc::read_state(),
-        metrics: crate::features::metrics::read_state(),
-        app: AppPreferences {
-            elevated: win32::is_elevated(),
-            autostart: autostart::is_enabled(),
-            language,
-            theme,
-            effective_dark,
-            backdrop,
-            tray_menu_style: read_tray_menu_style(),
-            clipboard_enabled: crate::features::clipboard::is_enabled(),
-            clipboard_max_items: crate::features::clipboard::max_items(),
-            installed: crate::maintenance::installer::is_installed(),
-            is_installed_copy: crate::maintenance::installer::is_installed_copy(),
-            update_check: registry::read_hkcu_flag(H_SUPER_KEY, "App.UpdateCheck").unwrap_or(true),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-        },
+            hunter_supported: self.gpu_mux.supported
+                || registry::read_hkcu_flag(H_SUPER_KEY, "Performance.HunterSupported")
+                    .unwrap_or(false)
+                || performance_mode::current_stored_state() == "Hunter",
+            honor_mode: performance_mode::current_stored_state(),
+            windows_mode: self.performance.windows_mode.take(),
+        };
+    }
+}
+
+pub fn read_hotkeys() -> HotkeysState {
+    HotkeysState {
+        fn_mode: registry::read_hkcu_string(H_SUPER_KEY, "Keys.FnMode"),
+        f10_action: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F10")
+            .unwrap_or_else(|| "HSuper".to_string()),
+        f10_command: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F10Command"),
+        f11_action: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F11")
+            .unwrap_or_else(|| "ClipboardSidebar".to_string()),
+        f11_command: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F11Command"),
+        f12_action: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F12")
+            .unwrap_or_else(|| "Snipping".to_string()),
+        f12_command: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F12Command"),
+        f11_f12_supported: crate::features::hotkeys::f11_f12_supported(),
+        win_lock: crate::features::win_key_lock::read_state(),
+        custom_binds: crate::features::custom_binds::read_state(),
     }
 }
 
@@ -546,6 +480,7 @@ mod tests {
                 custom_icc_name: None,
             },
             external_monitors: vec![],
+            hdr_active: false,
             sync_external_brightness: false,
             dps_disabled: false,
             oem_services_active: false,

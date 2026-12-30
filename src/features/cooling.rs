@@ -13,7 +13,7 @@ pub const DEFAULT_CURVE: [u8; 10] = [10, 10, 20, 30, 40, 50, 60, 70, 80, 90];
 pub const QUIET_CURVE: [u8; 10] = [10, 10, 20, 20, 30, 40, 50, 60, 70, 80];
 pub const COOL_CURVE: [u8; 10] = [20, 25, 35, 45, 55, 65, 75, 85, 95, 100];
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoolingState {
     pub supported: bool,

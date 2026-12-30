@@ -5,13 +5,13 @@ impl MainWindow {
         match msg {
             MainMsg::KbLight(val) => {
                 self.snap.keyboard.current = Some(val.to_string());
-                self.run_priv_async("keyboard-light", val, ctx);
+                self.run_priv_async(Probe::Controls, "keyboard-light", val, ctx);
             }
             MainMsg::KbTimeout(val) => {
                 if let Ok(secs) = val.parse::<u16>() {
                     self.snap.keyboard.idle_seconds = secs;
                 }
-                self.run_priv_async("keyboard-light-timeout", val, ctx);
+                self.run_priv_async(Probe::Controls, "keyboard-light-timeout", val, ctx);
             }
             MainMsg::ToggleKbSchedule(on) => {
                 schedule::set_enabled(on);
@@ -53,7 +53,7 @@ impl MainWindow {
             }
             MainMsg::FnMode(val) => {
                 self.snap.hotkeys.fn_mode = Some(val.to_string());
-                self.run_priv_async("fn-mode", val, ctx);
+                self.run_priv_async(Probe::Controls, "fn-mode", val, ctx);
             }
             MainMsg::WinLockMode(mode) => {
                 if let Err(e) = crate::features::win_key_lock::set_mode(mode, false) {
@@ -109,17 +109,14 @@ impl MainWindow {
                     self.error = Some(e);
                 } else {
                     self.error = None;
-                    self.refresh(ctx);
                 }
             }
             MainMsg::StartCustomBindCapture(target) => {
                 self.error = None;
                 custom_binds::start_capture(target);
-                self.refresh(ctx);
             }
             MainMsg::CancelCustomBindCapture => {
                 custom_binds::cancel_capture();
-                self.refresh(ctx);
             }
             MainMsg::CustomBindActionChanged { index, selected } => {
                 let Some(sel) = selected else {
@@ -144,16 +141,12 @@ impl MainWindow {
                     });
                 } else if let Err(e) = custom_binds::update_bind_action(index, act, None) {
                     self.error = Some(e);
-                } else {
-                    self.refresh(ctx);
                 }
             }
             MainMsg::CustomBindProgramPicked { index, path } => {
                 if let Some(p) = path {
                     if let Err(e) = custom_binds::update_bind_action(index, "Custom", Some(&p)) {
                         self.error = Some(e);
-                    } else {
-                        self.refresh(ctx);
                     }
                 }
             }
@@ -161,8 +154,6 @@ impl MainWindow {
                 custom_binds::cancel_capture();
                 if let Err(e) = custom_binds::remove_bind(index) {
                     self.error = Some(e);
-                } else {
-                    self.refresh(ctx);
                 }
             }
             MainMsg::AddNumpadMediaPack => {
@@ -170,7 +161,6 @@ impl MainWindow {
                     self.error = Some(e);
                 } else {
                     self.error = None;
-                    self.refresh(ctx);
                 }
             }
             MainMsg::TouchpadVibration(v) => {
@@ -271,21 +261,33 @@ impl MainWindow {
                 physical_index,
                 percent,
             } => {
-                match crate::features::external_display::set_brightness(
-                    &device_name,
-                    physical_index,
-                    percent,
-                ) {
+                self.refreshes.begin_write(Probe::External);
+                let done = ctx.completion();
+                std::thread::spawn(move || {
+                    let result = crate::features::external_display::set_brightness(
+                        &device_name,
+                        physical_index,
+                        percent,
+                    );
+                    let _ =
+                        done.complete(MainMsg::BrightnessDone(device_name, physical_index, result));
+                });
+            }
+            MainMsg::BrightnessDone(device_name, physical_index, result) => {
+                self.refreshes.end_write(Probe::External);
+                match result {
                     Ok(actual) => {
                         self.error = None;
-                        crate::state::set_cached_external_brightness(
-                            &device_name,
-                            physical_index,
-                            actual,
-                        );
-                        self.refresh(ctx);
+                        if let Some(mon) = self.snap.external_monitors.iter_mut().find(|m| {
+                            m.device_name == device_name && m.physical_index == physical_index
+                        }) {
+                            mon.percent = actual;
+                        }
                     }
                     Err(e) => self.error = Some(e),
+                }
+                if self.page == "display" {
+                    self.refreshes.request(Probe::External, true, ctx);
                 }
             }
             MainMsg::ColorMode(mode) => {
@@ -1119,8 +1121,8 @@ impl MainWindow {
                         &mon.display_name,
                         Some(&t("Hardware brightness via DDC/CI.")),
                         &val_str,
-                        pct > 0,
-                        pct < 100,
+                        pct > 0 && !self.refreshes.writing(Probe::External),
+                        pct < 100 && !self.refreshes.writing(Probe::External),
                         c,
                         ctx.message(MainMsg::ExternalMonitorBrightness {
                             device_name: dn_dec,
@@ -1160,7 +1162,7 @@ impl MainWindow {
             out.push(grouped_card_with_dividers(ext_rows, c));
         }
 
-        if win32::is_hdr_active() {
+        if self.snap.hdr_active {
             out.push(grouped_card(vec![info_row(
                 Some("\u{E946}"),
                 &t("Color modes: turn off HDR to use"),

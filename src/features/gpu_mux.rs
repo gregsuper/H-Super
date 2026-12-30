@@ -22,7 +22,7 @@ pub const BIOS_HYBRID: u8 = 0x03;
 pub const GPU_OP_UNPLUG: u8 = 0x00; // iGPU-only (hot-unplug dGPU)
 pub const GPU_OP_PLUGIN: u8 = 0x01; // Hybrid (hot-plug dGPU)
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuMuxStatus {
     pub supported: bool,

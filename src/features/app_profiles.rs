@@ -16,7 +16,7 @@ pub struct AppProfileRule {
     pub color_mode: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppProfilesState {
     pub enabled: bool,

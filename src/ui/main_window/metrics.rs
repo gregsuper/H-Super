@@ -2,7 +2,7 @@ use super::*;
 use std::cell::{Cell, RefCell};
 
 impl MainWindow {
-    pub(super) fn handle_metrics(&mut self, msg: MainMsg) {
+    pub(super) fn handle_metrics(&mut self, msg: MainMsg, ctx: &ComponentContext<Self>) {
         match msg {
             MainMsg::ToggleHwinfoExport(on) => {
                 if let Err(e) = crate::features::metrics::set_hwinfo_export(on) {
@@ -30,9 +30,7 @@ impl MainWindow {
                 } else {
                     crate::features::metrics::start_recording();
                 }
-                self.snap.power = win32::get_power_state();
-                self.snap.sensors = crate::hardware::sensors::read_all();
-                self.snap.metrics = crate::features::metrics::read_state();
+                self.load_page(ctx);
             }
             MainMsg::MetricsToggleCompact(compact) => {
                 self.metrics_compact = compact;
