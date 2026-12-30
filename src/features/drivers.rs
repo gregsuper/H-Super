@@ -5,6 +5,10 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+mod component;
+use component::Component;
+pub use component::{category_name, package_name};
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const LAPTOP_BRANCH: &str = "CMCG10000120";
 
@@ -24,9 +28,15 @@ pub struct DriverPackage {
     pub title: String,
     pub category: String,
     pub version: String,
-    pub installed_version: Option<String>,
+    pub action: PackageAction,
     pub release_date: Option<String>,
     pub download_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub enum PackageAction {
+    Update(String),
+    Verify(Option<String>),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -514,7 +524,6 @@ fn is_newer_version(remote: &str, installed: &str) -> bool {
 #[derive(Debug, Clone)]
 struct InstalledDriverEntry {
     version: Vec<u32>,
-    date_yyyymmdd: Option<u32>,
     class_guid: String,
     desc_lower: String,
 }
@@ -528,30 +537,6 @@ fn parse_remote_yyyymmdd(raw: &str) -> Option<u32> {
     let m: u32 = trimmed[4..6].parse().ok()?;
     let d: u32 = trimmed[6..8].parse().ok()?;
     if (2000..=2099).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
-        Some(y * 10_000 + m * 100 + d)
-    } else {
-        None
-    }
-}
-
-fn parse_windows_driver_date(raw: &str) -> Option<u32> {
-    let parts: Vec<u32> = raw
-        .trim()
-        .split(['-', '/', '.'])
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.trim().parse::<u32>().ok())
-        .collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    let (y, m, d) = if parts[0] >= 1990 {
-        (parts[0], parts[1], parts[2])
-    } else if parts[2] >= 1990 {
-        (parts[2], parts[0], parts[1])
-    } else {
-        return None;
-    };
-    if (1990..=2099).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
         Some(y * 10_000 + m * 100 + d)
     } else {
         None
@@ -631,7 +616,6 @@ fn camera_extension(bytes: &[u8]) -> Option<InstalledDriverEntry> {
     let version = version?;
     (extension && honor_camera && version.len() == 4).then(|| InstalledDriverEntry {
         version,
-        date_yyyymmdd: None,
         class_guid: EXTENSION_CLASS.into(),
         desc_lower: "honorcamera".into(),
     })
@@ -662,14 +646,11 @@ fn read_installed_drivers() -> Vec<InstalledDriverEntry> {
                 if let Some(ver) = registry::read_hklm_string(&dev_path, "DriverVersion") {
                     let parsed = parse_version_tuple(&ver);
                     if parsed.len() >= 2 {
-                        let date_yyyymmdd = registry::read_hklm_string(&dev_path, "DriverDate")
-                            .and_then(|d| parse_windows_driver_date(&d));
                         let desc_lower = registry::read_hklm_string(&dev_path, "DriverDesc")
                             .unwrap_or_default()
                             .to_lowercase();
                         entries.push(InstalledDriverEntry {
                             version: parsed,
-                            date_yyyymmdd,
                             class_guid: guid_lower.clone(),
                             desc_lower,
                         });
@@ -743,96 +724,6 @@ fn matches_device_model(package: &str, description: &str) -> bool {
     !specific
 }
 
-// The HONOR feed often supplies an internal component name in a generic
-// "Other" category. Require both the component and the Windows device class
-// before comparing different version branches.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Component {
-    NvidiaGraphics,
-    IntelWlan,
-    IntelPmt,
-    IntelVpu,
-    IntelSerialIo,
-    IntelMe,
-    HonorCamera,
-    VirtualHid,
-    MicrosoftEffects,
-}
-
-impl Component {
-    fn from_title(title: &str) -> Option<Self> {
-        let stem: String = title
-            .split(|c: char| c.is_ascii_digit() || c == '_')
-            .next()?
-            .chars()
-            .filter(|c| c.is_ascii_alphabetic())
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        let stem = stem.strip_suffix("driver").unwrap_or(&stem);
-        Some(match stem {
-            "nvgraphics" | "nvidiagraphics" | "nvidiageforce" | "nvidiageforcertx"
-            | "nvidiageforcevga" => Self::NvidiaGraphics,
-            "intelwlan" | "intelwifi" | "intelwirelesslan" => Self::IntelWlan,
-            "ipmt" | "intelpmt" | "intelplatformmonitoringtechnology" => Self::IntelPmt,
-            "ivpu" | "intelvpu" | "intelnpu" | "intelaiboost" => Self::IntelVpu,
-            "intelserialio" => Self::IntelSerialIo,
-            "intelme" | "intelmei" | "intelmanagementengineinterface" => Self::IntelMe,
-            "honorcamera" => Self::HonorCamera,
-            "vhid" | "honorvhid" => Self::VirtualHid,
-            "msftmep" | "microsofteffectpack" => Self::MicrosoftEffects,
-            _ => return None,
-        })
-    }
-
-    fn matches(self, entry: &InstalledDriverEntry) -> bool {
-        let class = entry.class_guid.as_str();
-        let desc = &entry.desc_lower;
-        let intel = desc.contains("intel");
-        let system = class == "{4d36e97d-e325-11ce-bfc1-08002be10318}";
-        match self {
-            Self::NvidiaGraphics => {
-                class == "{4d36e968-e325-11ce-bfc1-08002be10318}"
-                    && (desc.contains("nvidia") || desc.contains("geforce"))
-            }
-            Self::IntelWlan => {
-                class == "{4d36e972-e325-11ce-bfc1-08002be10318}"
-                    && intel
-                    && ["wi-fi", "wifi", "wireless", "wlan"]
-                        .iter()
-                        .any(|s| desc.contains(s))
-                    && !desc.contains("bluetooth")
-                    && !desc.contains("ethernet")
-            }
-            Self::IntelPmt => {
-                system
-                    && intel
-                    && (desc.contains("platform monitoring technology")
-                        || has_whole_word(desc, "pmt"))
-            }
-            Self::IntelVpu => {
-                class == "{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}"
-                    && intel
-                    && (desc.contains("ai boost")
-                        || has_whole_word(desc, "npu")
-                        || has_whole_word(desc, "vpu"))
-            }
-            Self::IntelSerialIo => {
-                system && intel && (desc.contains("serial io") || desc.contains("serialio"))
-            }
-            Self::IntelMe => system && intel && desc.contains("management engine interface"),
-            Self::HonorCamera => class == EXTENSION_CLASS && desc == "honorcamera",
-            Self::VirtualHid => {
-                class == "{ce10200c-3d93-4995-8b32-ba53ec716f73}" && desc.contains("virtual hid")
-            }
-            Self::MicrosoftEffects => {
-                class == "{5c4c3332-344d-483c-8739-259e934c9cc8}"
-                    && (desc.contains("windows studio effects")
-                        || desc.contains("microsoft effect pack"))
-            }
-        }
-    }
-}
-
 fn driver_matches_package(category: &str, title: &str, entry: &InstalledDriverEntry) -> bool {
     let joined = format!("{category} {title}").to_lowercase();
     let desc = &entry.desc_lower;
@@ -899,11 +790,7 @@ fn driver_matches_package(category: &str, title: &str, entry: &InstalledDriverEn
     }
 
     if is_biometric_package(category, title) {
-        return guid == "{53d29ef7-377c-4d14-864b-eb3a85769359}"
-            || desc.contains("finger")
-            || desc.contains("biometric")
-            || desc.contains("egis")
-            || desc.contains("goodix");
+        return Component::Fingerprint.matches(&joined, entry);
     }
 
     if joined.contains("bluetooth")
@@ -913,27 +800,7 @@ fn driver_matches_package(category: &str, title: &str, entry: &InstalledDriverEn
             .split(|c: char| !c.is_alphanumeric())
             .any(|w| w == "bt")
     {
-        let is_bt_dev =
-            guid == "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}" || desc.contains("bluetooth");
-        if !is_bt_dev {
-            return false;
-        }
-        if joined.contains("intel") {
-            return desc.contains("intel");
-        }
-        if joined.contains("realtek") {
-            return desc.contains("realtek");
-        }
-        if joined.contains("mediatek") {
-            return desc.contains("mediatek") || desc.contains("mt79");
-        }
-        if joined.contains("qualcomm") {
-            return desc.contains("qualcomm") || desc.contains("qcnfa");
-        }
-        if joined.contains("broadcom") {
-            return desc.contains("broadcom");
-        }
-        return true;
+        return Component::Bluetooth.matches(&joined, entry);
     }
 
     if joined.contains("wlan")
@@ -1083,7 +950,6 @@ fn driver_matches_package(category: &str, title: &str, entry: &InstalledDriverEn
         || joined.contains("management engine")
         || joined.contains("dptf")
         || joined.contains("dynamic tuning")
-        || joined.contains("npu")
         || joined.contains("thunderbolt")
         || joined.contains("чипсет")
         || joined.contains("набор микросхем")
@@ -1095,7 +961,6 @@ fn driver_matches_package(category: &str, title: &str, entry: &InstalledDriverEn
             || desc.contains("serial io")
             || desc.contains("management engine")
             || desc.contains("dynamic tuning")
-            || desc.contains("npu")
             || desc.contains("thunderbolt");
     }
 
@@ -1147,16 +1012,22 @@ fn installed_driver_version(
     entries: &[InstalledDriverEntry],
 ) -> Option<String> {
     let offered = parse_version_tuple(remote);
-    if offered.len() < 2 {
-        return None;
-    }
-    let component = Component::from_title(title);
     let joined = format!("{category} {title}").to_lowercase();
+    let component = if offered.len() >= 2 {
+        Component::from_package(title, remote)
+            .or_else(|| has_whole_word(&joined, "npu").then_some(Component::Npu))
+    } else if parse_remote_yyyymmdd(remote).is_some() && is_biometric_package(category, title) {
+        Some(Component::Fingerprint)
+    } else {
+        return None;
+    };
     let mut matched: Option<&[u32]> = None;
     for entry in entries {
         let local = entry.version.as_slice();
         if let Some(component) = component {
-            if !component.matches(entry) || !matches_device_model(&joined, &entry.desc_lower) {
+            if !component.matches(&joined, entry)
+                || !matches_device_model(&joined, &entry.desc_lower)
+            {
                 continue;
             }
         } else {
@@ -1198,27 +1069,6 @@ fn is_biometric_package(category: &str, title: &str) -> bool {
         || joined.contains("отпечаток")
         || joined.contains("биометр")
         || joined.contains("指纹")
-}
-
-fn is_date_firmware_covered(
-    category: &str,
-    title: &str,
-    remote_ver: &str,
-    entries: &[InstalledDriverEntry],
-) -> bool {
-    let Some(remote_ymd) = parse_remote_yyyymmdd(remote_ver) else {
-        return false;
-    };
-    if is_biometric_package(category, title) {
-        return entries.iter().any(|e| {
-            let is_bio = e.class_guid == "{53d29ef7-377c-4d14-864b-eb3a85769359}"
-                || e.desc_lower.contains("finger")
-                || e.desc_lower.contains("biometric")
-                || e.desc_lower.contains("egis");
-            is_bio && e.date_yyyymmdd.is_some_and(|d| d >= remote_ymd)
-        });
-    }
-    false
 }
 
 fn normalize_package_family(category: &str, title: &str) -> String {
@@ -1499,32 +1349,36 @@ where
             } else {
                 installed_driver_version(cat_name, &title, &version, installed_entries)
             };
-            if let Some(local) = &installed_version {
-                if !is_newer_version(&version, local) {
-                    installed.push(InstalledPackage {
-                        title,
-                        newer: is_newer_version(local, &version),
-                        installed_version: local.clone(),
-                        catalog_version: version,
-                    });
-                    continue;
+            let action = match installed_version {
+                Some(local) if is_bios || parse_remote_yyyymmdd(&version).is_none() => {
+                    if !is_newer_version(&version, &local) {
+                        installed.push(InstalledPackage {
+                            title,
+                            newer: is_newer_version(&local, &version),
+                            installed_version: local,
+                            catalog_version: version,
+                        });
+                        continue;
+                    }
+                    PackageAction::Update(local)
                 }
-            } else if !is_bios
-                && (is_date_firmware_covered(cat_name, &title, &version, installed_entries)
-                    || is_locally_recorded_package_installed(
+                _ if !is_bios
+                    && is_locally_recorded_package_installed(
                         cat_name,
                         &title,
                         &version,
                         recorded_packages,
-                    ))
-            {
-                continue;
-            }
+                    ) =>
+                {
+                    continue
+                }
+                local => PackageAction::Verify(local),
+            };
             packages.push(DriverPackage {
                 title,
                 category: cat_name.to_string(),
                 version,
-                installed_version,
+                action,
                 release_date,
                 download_url: url,
             });
@@ -2628,9 +2482,210 @@ mod backup_tests {
     fn device(class: &str, name: &str, version: &str) -> InstalledDriverEntry {
         InstalledDriverEntry {
             version: parse_version_tuple(version),
-            date_yyyymmdd: None,
             class_guid: class.into(),
             desc_lower: name.to_lowercase(),
+        }
+    }
+
+    #[test]
+    fn abbreviated_catalog_matches_connected_components_not_neighboring_devices() {
+        let bt = "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}";
+        let npu = "{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}";
+        let audio = "{4d36e96c-e325-11ce-bfc1-08002be10318}";
+        for (class, desc, local, name, offered) in [
+            (
+                bt,
+                "英特尔(R) 无线 Bluetooth(R)",
+                "24.90.0.3",
+                "Bluetooth",
+                "23.140.0.5",
+            ),
+            (
+                npu,
+                "Intel(R) AI Boost",
+                "32.0.100.5600",
+                "NPU",
+                "32.0.100.3159",
+            ),
+            (npu, "AMD NPU Device", "32.0.1.2", "NPU", "32.0.1.2"),
+            (
+                SYSTEM,
+                "Intel(R) Serial IO I2C Host Controller",
+                "30.100.2418.12",
+                "SerialIO",
+                "30.100.2418.12",
+            ),
+            (
+                SOFTWARE,
+                "Windows Studio Effects Driver",
+                "1.0.41.0",
+                "MEP",
+                "1.0.41.0",
+            ),
+            (
+                audio,
+                "适用于 USB 音频的英特尔® 智音技术",
+                "20.40.11988.3",
+                "ISST",
+                "20.40.11988.3",
+            ),
+            (
+                SYSTEM,
+                "Intel(R) Integrated Sensor Solution",
+                "5.8.36.0",
+                "ISH",
+                "5.8.36.0",
+            ),
+            (
+                SYSTEM,
+                "Intel(R) Management Engine Interface #1",
+                "2505.7.2.0",
+                "CSME",
+                "2505.7.2.0",
+            ),
+        ] {
+            let title = format!("{name} {offered}_Firmware");
+            let version = |entries: &[InstalledDriverEntry]| {
+                installed_driver_version("Прочие", &title, offered, entries)
+            };
+            assert_eq!(
+                version(&[
+                    device(class, desc, local),
+                    device(SYSTEM, "Intel(R) ISS HID Bus", "5.8.36.4")
+                ])
+                .as_deref(),
+                Some(local),
+                "{title}"
+            );
+            assert_eq!(version(&[device(DISPLAY, desc, local)]), None);
+            assert_eq!(
+                version(&[device(class, desc, local), device(class, desc, "9.0.0.0")]),
+                None
+            );
+            let label = package_name(&title, offered);
+            assert!(!label.contains("Firmware") && !label.contains(offered) && !label.is_empty());
+        }
+        assert_eq!(
+            package_name("Adapter AX211 1.2_Firmware AGWP", "1.2"),
+            "Adapter AX211 AGWP"
+        );
+        assert_eq!(
+            package_name("FingerPrint 20250721_Firmware", "20250721"),
+            crate::i18n::t("Fingerprint reader")
+        );
+        assert_eq!(category_name("Прочие"), crate::i18n::t("Other drivers"));
+        assert_eq!(
+            package_name("MEP 1.0.41.0_ Firmware", "1.0.41.0"),
+            crate::i18n::t("Windows Studio Effects")
+        );
+    }
+
+    #[test]
+    fn vendor_qualifiers_distinguish_packages() {
+        let amd = device(
+            "{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}",
+            "AMD NPU Device",
+            "32.0.1.2",
+        );
+        for title in [
+            "Intel NPU",
+            "iVPU",
+            "NPU_Intel",
+            "Intel_NPU",
+            "Qualcomm NPU",
+        ] {
+            assert_eq!(
+                installed_driver_version("Other", title, "32.0.1.2", std::slice::from_ref(&amd)),
+                None
+            );
+        }
+        for title in ["AMD NPU", "AMD_NPU"] {
+            assert_eq!(
+                installed_driver_version(
+                    "Other",
+                    title,
+                    "31.0.1.2",
+                    &[amd.clone(), device(SYSTEM, "Unrelated", "31.0.1.2")]
+                )
+                .as_deref(),
+                Some("32.0.1.2")
+            );
+        }
+        for title in ["FingerPrint_Goodix", "Bluetooth_Realtek"] {
+            let label = package_name(&format!("{title} 1.2_Firmware"), "1.2");
+            assert!(label.ends_with(title.split_once('_').unwrap().1), "{label}");
+        }
+    }
+
+    #[test]
+    fn generic_bluetooth_requires_a_unique_radio_version() {
+        let class = "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}";
+        let mut devices = vec![
+            device(class, "Microsoft Bluetooth Enumerator", "10.0.1.0"),
+            device(class, "Realtek Bluetooth Adapter", "1.2.3.4"),
+        ];
+        let check = |title: &str, devices: &[InstalledDriverEntry]| {
+            installed_driver_version("Bluetooth", title, "1.2.3.4", devices)
+        };
+        assert_eq!(check("Bluetooth", &devices).as_deref(), Some("1.2.3.4"));
+        assert_eq!(check("Intel Bluetooth", &devices), None);
+        devices.push(device(class, "Intel Wireless Bluetooth", "24.90.0.3"));
+        assert_eq!(check("Bluetooth", &devices), None);
+        assert_eq!(
+            check("Intel Bluetooth", &devices).as_deref(),
+            Some("24.90.0.3")
+        );
+    }
+
+    #[test]
+    fn a_package_date_does_not_establish_an_update() {
+        use serde_json::json;
+        let cats = [json!({"knowTypeId":"1","knowTypeName":"Отпечаток пальца"})];
+        let entry = device(
+            "{53d29ef7-377c-4d14-864b-eb3a85769359}",
+            "Goodix Moc Fingerprint",
+            "3.4.151.130",
+        );
+        let catalog = collect_catalog_from_policies(
+            "test".into(),
+            "",
+            &cats,
+            &[entry],
+            None,
+            |_| {
+                Ok(json!({"responseData":{"detailList":[{
+                    "resourceTitle":"FingerPrint 20250721_Firmware","versionNumber":"20250721","downloadUrl":"https://update.platform.hihonorcloud.com/test.zip"
+                }]}}))
+            },
+        );
+        assert!(catalog.installed.is_empty());
+        assert_eq!(
+            catalog.packages[0].action,
+            PackageAction::Verify(Some("3.4.151.130".into()))
+        );
+    }
+
+    #[test]
+    #[ignore = "queries the HONOR catalog and reads the local Windows driver inventory"]
+    fn read_local_catalog() {
+        let catalog = fetch_catalog().unwrap();
+        assert!(catalog.checked_categories > 0);
+        for item in catalog.installed {
+            println!(
+                "{}: {} / {} (newer={})",
+                package_name(&item.title, &item.catalog_version),
+                item.installed_version,
+                item.catalog_version,
+                item.newer
+            );
+        }
+        for pkg in catalog.packages {
+            println!(
+                "{}: {:?} / {}",
+                package_name(&pkg.title, &pkg.version),
+                pkg.action,
+                pkg.version
+            );
         }
     }
 
@@ -2667,12 +2722,12 @@ mod backup_tests {
         let result = magicbook_catalog(&entries);
         assert_eq!(result.packages.len(), 2);
         assert_eq!(
-            result.packages[0].installed_version.as_deref(),
-            Some("31.0.101.5590")
+            result.packages[0].action,
+            PackageAction::Update("31.0.101.5590".into())
         );
         assert_eq!(
-            result.packages[1].installed_version.as_deref(),
-            Some("23.90.0.5")
+            result.packages[1].action,
+            PackageAction::Update("23.90.0.5".into())
         );
     }
 
@@ -2701,7 +2756,57 @@ mod backup_tests {
         assert!(result
             .packages
             .iter()
-            .all(|package| package.installed_version.is_none()));
+            .all(|package| package.action == PackageAction::Verify(None)));
+    }
+
+    #[test]
+    fn localizes_catalog_aliases_and_partial_load_categories() {
+        for (raw, key) in [
+            ("Горячая кнопка", "Hotkeys"),
+            ("Звуковая плата", "Audio"),
+            ("Отпечаток пальца", "Fingerprint reader"),
+        ] {
+            assert_eq!(category_name(&format!("{raw}\u{a0}")), crate::i18n::t(key));
+        }
+        for (alias, full) in [
+            ("BT", "Bluetooth"),
+            ("IntelBT", "Bluetooth"),
+            ("IntelISST", "ISST"),
+            ("InteliPMT", "iPMT"),
+        ] {
+            assert_eq!(package_name(alias, "1.0"), package_name(full, "1.0"));
+        }
+    }
+
+    #[test]
+    fn camera_driver_and_extension_use_distinct_version_branches() {
+        let class = "{ca3e7ab9-b4c3-4ae6-8251-579ef933890f}";
+        let camera = device(class, "Realtek PC Camera Driver", "10.0.22000.20371");
+        let extension = device(EXTENSION_CLASS, "HonorCamera", "1.0.0.36");
+        let version = |remote: &str, devices: &[InstalledDriverEntry]| {
+            installed_driver_version("Other", "HonorCamera", remote, devices)
+        };
+        let active = [camera, extension];
+        for remote in ["10.0.22000.20371", "1.0.0.36"] {
+            assert_eq!(version(remote, &active).as_deref(), Some(remote));
+        }
+        assert_eq!(version("10.0.22000.20371", &active[1..]), None);
+        for (index, offered, installed) in [
+            (0, "10.0.26100.1", "10.0.22000.20371"),
+            (1, "1.1.0.0", "1.0.0.36"),
+        ] {
+            let current = &active[index];
+            assert_eq!(version(offered, &active).as_deref(), Some(installed));
+            let other = device(&current.class_guid, &current.desc_lower, offered);
+            assert_eq!(version(offered, &[current.clone(), other]), None);
+        }
+        assert_eq!(
+            version(
+                "10.0.22000.20371",
+                &[device(class, "USB Camera", "10.0.22000.20371")]
+            ),
+            None
+        );
     }
 
     #[test]
@@ -2743,13 +2848,11 @@ mod backup_tests {
         let installed = vec![
             InstalledDriverEntry {
                 version: vec![31, 0, 101, 5590],
-                date_yyyymmdd: None,
                 class_guid: "{4d36e968-e325-11ce-bfc1-08002be10318}".into(),
                 desc_lower: "intel(r) arc(tm) graphics".into(),
             },
             InstalledDriverEntry {
                 version: vec![23, 40, 0, 4],
-                date_yyyymmdd: None,
                 class_guid: "{4d36e972-e325-11ce-bfc1-08002be10318}".into(),
                 desc_lower: "intel(r) wi-fi 6e ax211 160mhz".into(),
             },
@@ -2773,13 +2876,11 @@ mod backup_tests {
         let installed = vec![
             InstalledDriverEntry {
                 version: vec![10, 0, 2200, 1],
-                date_yyyymmdd: None,
                 class_guid: "{4d36e96c-e325-11ce-bfc1-08002be10318}".into(),
                 desc_lower: "realtek(r) audio".into(),
             },
             InstalledDriverEntry {
                 version: vec![32, 0, 15, 9174],
-                date_yyyymmdd: None,
                 class_guid: "{4d36e968-e325-11ce-bfc1-08002be10318}".into(),
                 desc_lower: "nvidia geforce rtx 5070 laptop gpu".into(),
             },
@@ -2808,7 +2909,6 @@ mod backup_tests {
         // Short "BT" token routes to Bluetooth class, not unrelated Intel/other devices.
         let intel_only = vec![InstalledDriverEntry {
             version: vec![23, 60, 0, 1],
-            date_yyyymmdd: None,
             class_guid: "{4d36e972-e325-11ce-bfc1-08002be10318}".into(),
             desc_lower: "intel(r) wi-fi 6e ax211".into(),
         }];
@@ -3036,46 +3136,30 @@ mod backup_tests {
     }
 
     #[test]
-    fn matches_fingerprint_yyyymmdd_date_against_newer_biometric_driver_date() {
-        let newer_bio = vec![InstalledDriverEntry {
-            version: vec![1, 10, 52, 0],
-            date_yyyymmdd: parse_windows_driver_date("1-13-2026"),
-            class_guid: "{53d29ef7-377c-4d14-864b-eb3a85769359}".into(),
-            desc_lower: "egistec touch fingerprint sensor".into(),
-        }];
-        assert!(is_date_firmware_covered(
-            "Отпечаток пальца",
-            "FingerPrint 20250522_Firmware",
-            "20250522",
-            &newer_bio
-        ));
-
-        let older_bio = vec![InstalledDriverEntry {
-            version: vec![1, 9, 0, 0],
-            date_yyyymmdd: parse_windows_driver_date("4-1-2025"),
-            class_guid: "{53d29ef7-377c-4d14-864b-eb3a85769359}".into(),
-            desc_lower: "egistec touch fingerprint sensor".into(),
-        }];
-        assert!(!is_date_firmware_covered(
-            "Fingerprint",
-            "FingerPrint 20250522_Firmware",
-            "20250522",
-            &older_bio
-        ));
-
-        // Unrelated newer class (e.g. Display/Chipset) must never suppress biometric firmware.
-        let newer_gpu_only = vec![InstalledDriverEntry {
-            version: vec![32, 0, 15, 9174],
-            date_yyyymmdd: parse_windows_driver_date("4-27-2026"),
-            class_guid: "{4d36e968-e325-11ce-bfc1-08002be10318}".into(),
-            desc_lower: "nvidia geforce rtx 5070 laptop gpu".into(),
-        }];
-        assert!(!is_date_firmware_covered(
-            "Отпечаток пальца",
-            "FingerPrint 20250522_Firmware",
-            "20250522",
-            &newer_gpu_only
-        ));
+    fn dated_fingerprint_package_is_not_a_numeric_driver_version() {
+        let entry = device(
+            "{53d29ef7-377c-4d14-864b-eb3a85769359}",
+            "Goodix Moc Fingerprint",
+            "3.4.151.130",
+        );
+        assert_eq!(
+            installed_driver_version(
+                "Отпечаток пальца",
+                "FingerPrint 20250721_Firmware",
+                "20250721",
+                &[entry]
+            ),
+            Some("3.4.151.130".into())
+        );
+        assert_eq!(
+            installed_driver_version(
+                "Fingerprint",
+                "FingerPrint 20250721_Firmware",
+                "20250721",
+                &[device(DISPLAY, "Fingerprint", "1.0.0.0")]
+            ),
+            None
+        );
     }
 
     #[test]
@@ -3103,7 +3187,6 @@ mod backup_tests {
         }
         let audio = InstalledDriverEntry {
             version: vec![1, 2, 3, 4],
-            date_yyyymmdd: None,
             class_guid: "{4d36e96c-e325-11ce-bfc1-08002be10318}".into(),
             desc_lower: "nvidia high definition audio".into(),
         };
@@ -3172,7 +3255,6 @@ mod backup_tests {
         ];
         let installed = vec![InstalledDriverEntry {
             version: vec![32, 0, 15, 9174],
-            date_yyyymmdd: None,
             class_guid: "{4d36e968-e325-11ce-bfc1-08002be10318}".into(),
             desc_lower: "nvidia geforce rtx 5070 laptop gpu".into(),
         }];
@@ -3228,31 +3310,26 @@ mod backup_tests {
         let entries = vec![
             InstalledDriverEntry {
                 version: vec![6, 0, 9600, 1],
-                date_yyyymmdd: None,
                 class_guid: "{4d36e96c-e325-11ce-bfc1-08002be10318}".into(),
                 desc_lower: "realtek(r) audio".into(),
             },
             InstalledDriverEntry {
                 version: vec![2024, 0, 10, 220],
-                date_yyyymmdd: None,
                 class_guid: "{4d36e972-e325-11ce-bfc1-08002be10318}".into(),
                 desc_lower: "realtek 8852be wireless lan wi-fi 6".into(),
             },
             InstalledDriverEntry {
                 version: vec![23, 80, 0, 3],
-                date_yyyymmdd: None,
                 class_guid: "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}".into(),
                 desc_lower: "intel(r) wireless bluetooth(r)".into(),
             },
             InstalledDriverEntry {
                 version: vec![10, 0, 26100, 1],
-                date_yyyymmdd: None,
                 class_guid: "{ca3e7ab9-b4c3-4ae6-8251-579ef933890f}".into(),
                 desc_lower: "integrated ir camera".into(),
             },
             InstalledDriverEntry {
                 version: vec![20, 1, 0, 1012],
-                date_yyyymmdd: None,
                 class_guid: "{4d36e97b-e325-11ce-bfc1-08002be10318}".into(),
                 desc_lower: "intel rst vmd controller".into(),
             },
@@ -3300,7 +3377,6 @@ mod backup_tests {
         // Realtek PCIe GbE Ethernet with version 1.2.3.4 must hide NEITHER Intel Wi-Fi NOR Realtek Audio
         let gbe_only = vec![InstalledDriverEntry {
             version: vec![1, 2, 3, 4],
-            date_yyyymmdd: None,
             class_guid: "{4d36e972-e325-11ce-bfc1-08002be10318}".into(),
             desc_lower: "realtek pcie gbe family controller".into(),
         }];
@@ -3326,7 +3402,6 @@ mod backup_tests {
         // Realtek Bluetooth adapter v1.2.3.4 must NOT hide Intel Wireless Bluetooth v1.2.3.4
         let realtek_bt = vec![InstalledDriverEntry {
             version: vec![1, 2, 3, 4],
-            date_yyyymmdd: None,
             class_guid: "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}".into(),
             desc_lower: "realtek bluetooth adapter".into(),
         }];
@@ -3346,7 +3421,6 @@ mod backup_tests {
         // Intel Wi-Fi 6 AX201 v1.2.3.4 must NOT hide Broadcom / MediaTek / Qualcomm Wi-Fi packages
         let intel_wifi = vec![InstalledDriverEntry {
             version: vec![1, 2, 3, 4],
-            date_yyyymmdd: None,
             class_guid: "{4d36e972-e325-11ce-bfc1-08002be10318}".into(),
             desc_lower: "intel(r) wi-fi 6 ax201 160mhz".into(),
         }];
@@ -3372,7 +3446,6 @@ mod backup_tests {
         // Intel Wireless Bluetooth must NOT hide Intel Wi-Fi due to word "wireless"
         let intel_bt = vec![InstalledDriverEntry {
             version: vec![1, 2, 3, 4],
-            date_yyyymmdd: None,
             class_guid: "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}".into(),
             desc_lower: "intel(r) wireless bluetooth(r)".into(),
         }];
@@ -3386,7 +3459,6 @@ mod backup_tests {
         // Intel Iris Xe Graphics must NOT hide AMD Radeon Graphics of same version
         let iris_only = vec![InstalledDriverEntry {
             version: vec![1, 2, 3, 4],
-            date_yyyymmdd: None,
             class_guid: "{4d36e968-e325-11ce-bfc1-08002be10318}".into(),
             desc_lower: "intel(r) iris(r) xe graphics".into(),
         }];
@@ -3420,7 +3492,7 @@ mod backup_tests {
                     title: "FingerPrint 20250522_Firmware".into(),
                     category: "Отпечаток пальца".into(),
                     version: "20250522".into(),
-                    installed_version: None,
+                    action: PackageAction::Verify(None),
                     release_date: None,
                     download_url: "https://update.platform.hihonorcloud.com/fp1.zip".into(),
                 },
@@ -3428,7 +3500,7 @@ mod backup_tests {
                     title: "FingerPrint 20260601_Firmware".into(),
                     category: "Отпечаток пальца".into(),
                     version: "20260601".into(),
-                    installed_version: None,
+                    action: PackageAction::Verify(None),
                     release_date: None,
                     download_url: "https://update.platform.hihonorcloud.com/fp2.zip".into(),
                 },

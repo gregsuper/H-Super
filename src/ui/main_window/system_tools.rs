@@ -756,7 +756,12 @@ impl MainWindow {
                 }
                 if let Some(cat) = &self.driver_catalog {
                     if !cat.failed_categories.is_empty() {
-                        let failed_list = cat.failed_categories.join(", ");
+                        let failed_list = cat
+                            .failed_categories
+                            .iter()
+                            .map(|name| drivers::category_name(name))
+                            .collect::<Vec<_>>()
+                            .join(", ");
                         header_rows.push(info_row(
                             Some("\u{E7BA}"),
                             &t("Some driver categories failed to load"),
@@ -1003,20 +1008,25 @@ impl MainWindow {
                     let rows: Vec<View> = cat
                         .packages
                         .iter()
-                        .filter(|pkg| pkg.installed_version.is_some() == confirmed)
+                        .filter(|pkg| {
+                            matches!(pkg.action, drivers::PackageAction::Update(_)) == confirmed
+                        })
                         .map(|pkg| {
-                            let detail = match &pkg.installed_version {
-                                Some(local) => {
+                            let detail = match &pkg.action {
+                                drivers::PackageAction::Update(local) => {
                                     tf("Installed {0} · HONOR {1}", &[local, &pkg.version])
                                 }
-                                None => {
+                                drivers::PackageAction::Verify(Some(local)) => tf(
+                                    "Driver {0} · HONOR package date {1}",
+                                    &[local, &pkg.version],
+                                ),
+                                drivers::PackageAction::Verify(None) => {
                                     tf("Installed version unknown · HONOR {0}", &[&pkg.version])
                                 }
                             };
-                            let sub = format!("{} · {detail}", pkg.category);
                             button_row(
-                                &pkg.title,
-                                Some(&sub),
+                                &drivers::package_name(&pkg.title, &pkg.version),
+                                Some(&detail),
                                 &t("Get"),
                                 !install_busy,
                                 c,
@@ -1066,7 +1076,13 @@ impl MainWindow {
                             } else {
                                 t("Up to date")
                             };
-                            rows.push(info_row(None, &item.title, Some(&detail), Some(&status), c));
+                            rows.push(info_row(
+                                None,
+                                &drivers::package_name(&item.title, &item.catalog_version),
+                                Some(&detail),
+                                Some(&status),
+                                c,
+                            ));
                         }
                     }
                     v.push(grouped_card_with_dividers(rows, c));
@@ -1819,7 +1835,7 @@ fn driver_status_title(
         let n = cat
             .packages
             .iter()
-            .filter(|pkg| pkg.installed_version.is_some())
+            .filter(|pkg| matches!(pkg.action, drivers::PackageAction::Update(_)))
             .count();
         if n == 0 && !cat.packages.is_empty() {
             t("Check versions manually")
@@ -1852,7 +1868,7 @@ mod tests {
             title: name.into(),
             category: "Graphics".into(),
             version: "1.0.0.1".into(),
-            installed_version: Some("1.0.0.0".into()),
+            action: drivers::PackageAction::Update("1.0.0.0".into()),
             release_date: None,
             download_url: "https://update.platform.hihonorcloud.com/p.exe".into(),
         }
@@ -1882,8 +1898,15 @@ mod tests {
         );
         let mut uncertain = clean.clone();
         let mut unknown = dummy_pkg("Unknown");
-        unknown.installed_version = None;
+        unknown.action = drivers::PackageAction::Verify(None);
         uncertain.packages.push(unknown);
+        assert_eq!(
+            driver_status_title(false, Some(&uncertain), false),
+            t("Check versions manually")
+        );
+        let mut dated = dummy_pkg("Fingerprint");
+        dated.action = drivers::PackageAction::Verify(Some("3.4.151.130".into()));
+        uncertain.packages.push(dated);
         assert_eq!(
             driver_status_title(false, Some(&uncertain), false),
             t("Check versions manually")
