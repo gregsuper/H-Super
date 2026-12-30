@@ -181,28 +181,30 @@ impl MainWindow {
             MainMsg::OpenPath(path) => {
                 let _ = win32::open_shell_target(&path);
             }
-            MainMsg::ToggleTouchscreen(on) => self.run_control(Probe::System, ctx, move || {
-                privileged::run_action(
-                    "touchscreen-off",
-                    if !on { "true" } else { "false" },
-                    true,
-                )?;
-                osd_window::post_popup(
-                    if on {
-                        osd_window::PopupIcon::Touchpad
-                    } else {
-                        osd_window::PopupIcon::TouchpadOff
-                    },
-                    t(if on {
-                        "Touchscreen on"
-                    } else {
-                        "Touchscreen off"
-                    }),
-                    None,
-                    None,
-                );
-                Ok(())
-            }),
+            MainMsg::ToggleTouchscreen(on) => {
+                self.run_control(Probe::Touchscreen, ctx, move || {
+                    privileged::run_action(
+                        "touchscreen-off",
+                        if !on { "true" } else { "false" },
+                        true,
+                    )?;
+                    osd_window::post_popup(
+                        if on {
+                            osd_window::PopupIcon::Touchpad
+                        } else {
+                            osd_window::PopupIcon::TouchpadOff
+                        },
+                        t(if on {
+                            "Touchscreen on"
+                        } else {
+                            "Touchscreen off"
+                        }),
+                        None,
+                        None,
+                    );
+                    Ok(())
+                })
+            }
             MainMsg::ToggleCamera(on) => {
                 self.run_priv("camera-off", if !on { "true" } else { "false" }, ctx);
                 osd_window::post_popup(
@@ -1255,12 +1257,12 @@ impl MainWindow {
 
         // Device section (Touchscreen + Camera)
         let mut device_rows = Vec::new();
-        if s.touchscreen_supported {
+        if let Some(enabled) = s.touchscreen_enabled {
             device_rows.push(toggle_row(
                 None,
                 &t("Touchscreen"),
                 Some(&t("Turn the touchscreen on or off.")),
-                !s.touchscreen_off,
+                enabled,
                 true,
                 c,
                 ctx.callback(MainMsg::ToggleTouchscreen),
@@ -1727,7 +1729,7 @@ impl MainWindow {
         if s.touchpad.present {
             items.push(("touchpad", t("Touchpad"), "\u{E962}"));
         }
-        if s.touchscreen_supported {
+        if s.touchscreen_enabled.is_some() {
             items.push(("touchscreen", t("Touchscreen"), "\u{E7C9}"));
         }
         if s.sound.spatial_supported {

@@ -21,4 +21,5 @@ pub mod performance_mode;
 pub mod power_tuning;
 pub mod schedule;
 pub mod touchpad;
+pub mod touchscreen;
 pub mod win_key_lock;

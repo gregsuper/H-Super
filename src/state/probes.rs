@@ -23,6 +23,7 @@ pub enum Probe {
     Power,
     Graphics,
     System,
+    Touchscreen,
     Charge,
     Lid,
 }
@@ -46,6 +47,8 @@ impl Probe {
             }
             Self::Controls => {
                 let controls = win32::is_elevated().then(sensors::ControlSample::read);
+                let fn_mode = crate::features::fn_lock::read_mode();
+                let idle_seconds = keyboard_light::get_idle_timeout();
                 let cooling = cooling::read_state();
                 let gpu_mux = devices::read_gpu_mux_status();
                 Box::new(move |s| {
@@ -54,6 +57,8 @@ impl Probe {
                     }
                     s.cooling = cooling;
                     s.gpu_mux = gpu_mux;
+                    s.keyboard.fn_mode = fn_mode;
+                    s.keyboard.idle_seconds = idle_seconds;
                     s.read_control_settings();
                 })
             }
@@ -132,6 +137,10 @@ impl Probe {
             Self::Graphics => {
                 let gpu = gpu_oc::read_state();
                 Box::new(move |s| s.gpu_oc = gpu)
+            }
+            Self::Touchscreen => {
+                let enabled = crate::features::touchscreen::enabled();
+                Box::new(move |s| s.touchscreen_enabled = enabled)
             }
             Self::System => {
                 let autostart = autostart::is_enabled();

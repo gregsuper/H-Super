@@ -119,13 +119,15 @@ fn validate_choice(name: &str, value: &BackupValue) -> bool {
             match name {
                 "Light.ScheduleStartHour" | "Light.ScheduleEndHour" => n < 24,
                 "Power.AutoSaverDimDelta" | "Power.BatterySaverThreshold" => n <= 100,
-                "Light.IdleSeconds" => u16::try_from(n).is_ok(),
+                "Light.IdleSeconds" => u16::try_from(n)
+                    .is_ok_and(|s| crate::features::keyboard_light::IDLE_CHOICES.contains(&s)),
                 "App.MetricsIntervalSecs" => crate::features::metrics::normalize_interval(n) == n,
                 "App.MetricsCsvFlushSecs" => crate::features::metrics::normalize_csv_flush(n) == n,
                 _ => true,
             }
         }
         (Some(SettingType::Text), BackupValue::Str(v)) if !v.contains('\0') => match name {
+            "Keys.FnMode" => crate::features::fn_lock::canonical_mode(v).is_ok(),
             "Charge.Chosen" => crate::features::charge_limit::range(v).is_ok(),
             "App.Theme" => matches!(v.as_str(), "light" | "dark" | "system"),
             "App.Backdrop" => matches!(v.as_str(), "mica" | "acrylic" | "none"),
@@ -237,23 +239,24 @@ pub fn import_default() -> Result<usize, String> {
     import_from(&default_backup_path())
 }
 
-fn apply_values_with<FD, FS>(
+fn apply_values_with(
     values: BTreeMap<String, BackupValue>,
-    mut write_dword: FD,
-    mut write_str: FS,
-) -> Result<usize, String>
-where
-    FD: FnMut(&str, u32) -> Result<(), String>,
-    FS: FnMut(&str, &str) -> Result<(), String>,
-{
+    mut hardware: impl FnMut(&str, &str) -> Result<(), String>,
+    mut write_dword: impl FnMut(&str, u32) -> Result<(), String>,
+    mut write_str: impl FnMut(&str, &str) -> Result<(), String>,
+) -> Result<usize, String> {
     let mut written = 0usize;
     let mut errors = Vec::new();
     for (name, val) in values {
-        let res = match val {
-            BackupValue::Int(n) => u32::try_from(n)
+        let res = match (name.as_str(), val) {
+            ("Light.IdleSeconds", BackupValue::Int(n)) => {
+                hardware("keyboard-light-timeout", &n.to_string())
+            }
+            ("Keys.FnMode", BackupValue::Str(s)) => hardware("fn-mode", &s),
+            (_, BackupValue::Int(n)) => u32::try_from(n)
                 .map_err(|_| format!("integer {n} is out of range"))
                 .and_then(|v| write_dword(&name, v)),
-            BackupValue::Str(s) => write_str(&name, &s),
+            (_, BackupValue::Str(s)) => write_str(&name, &s),
         };
         match res {
             Ok(()) => written += 1,
@@ -277,6 +280,7 @@ pub fn import_from(path: &std::path::Path) -> Result<usize, String> {
     let values = read_text(&content)?;
     apply_values_with(
         values,
+        |action, value| crate::hardware::privileged::run_action(action, value, true),
         |name, v| registry::write_hkcu_dword(registry::H_SUPER_KEY, name, Some(v)),
         |name, s| registry::write_hkcu_string(registry::H_SUPER_KEY, name, Some(s)),
     )
@@ -285,6 +289,40 @@ pub fn import_from(path: &std::path::Path) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_import_counts_only_successful_hardware_actions() {
+        let values = read_text(&format!(
+            "{HEADER}\nKeys.FnMode = \"Media\"\nLight.IdleSeconds = 60"
+        ))
+        .unwrap();
+        let mut calls = Vec::new();
+        let error = apply_values_with(
+            values,
+            |action, value| {
+                calls.push((action.to_owned(), value.to_owned()));
+                if action == "fn-mode" {
+                    Err("cancelled".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |_, _| panic!(),
+            |_, _| panic!(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            calls,
+            [
+                ("fn-mode".into(), "Media".into()),
+                ("keyboard-light-timeout".into(), "60".into())
+            ]
+        );
+        assert_eq!(
+            error,
+            "Applied 1 settings, 1 failed (Keys.FnMode: cancelled)"
+        );
+    }
 
     #[test]
     fn filters_transient_and_hardware_keys() {
@@ -345,6 +383,7 @@ mod tests {
         assert_eq!(
             apply_values_with(
                 values,
+                |_, _| panic!(),
                 |_, _| panic!(),
                 |k, _| {
                     assert_eq!(k, "App.Theme");
@@ -429,6 +468,7 @@ mod tests {
 
         let err = apply_values_with(
             vals,
+            |_, _| panic!(),
             |_k, _v| Ok(()),
             |k, _v| {
                 if k == "Charge.Chosen" {
@@ -447,7 +487,7 @@ mod tests {
         let mut ok_vals = BTreeMap::new();
         ok_vals.insert("App.Theme".into(), BackupValue::Str("dark".into()));
         ok_vals.insert("Display.RefreshRate".into(), BackupValue::Int(165));
-        let ok = apply_values_with(ok_vals, |_, _| Ok(()), |_, _| Ok(())).unwrap();
+        let ok = apply_values_with(ok_vals, |_, _| panic!(), |_, _| Ok(()), |_, _| Ok(())).unwrap();
         assert_eq!(ok, 2);
     }
 

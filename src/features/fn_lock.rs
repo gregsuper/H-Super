@@ -11,12 +11,21 @@ pub fn canonical_mode(mode: &str) -> Result<&'static str, String> {
     }
 }
 
+pub fn read_mode() -> Option<String> {
+    bios::try_run(0x0604)
+        .and_then(|reply| match bios::byte(&reply, 1)? {
+            1 => Some("Standard".into()),
+            2 => Some("Media".into()),
+            _ => None,
+        })
+        .or_else(|| registry::read_hkcu_string(H_SUPER_KEY, "Keys.FnMode"))
+}
+
 pub fn set_mode(mode: &str) -> Result<(), String> {
     let canonical = canonical_mode(mode)?;
     let val: u64 = if canonical == "Media" { 2 } else { 1 };
     bios::run(SET_COMMAND | (val << 16)).map_err(|e| e.to_string())?;
-    let _ = registry::write_hkcu_string(H_SUPER_KEY, "Keys.FnMode", Some(canonical));
-    Ok(())
+    registry::write_hkcu_string(H_SUPER_KEY, "Keys.FnMode", Some(canonical))
 }
 
 #[cfg(test)]

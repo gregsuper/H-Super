@@ -57,14 +57,15 @@ pub(super) struct Refresh {
 
 fn settings(page: &str) -> &'static [Probe] {
     match page {
-        "home" => &[Controls, Panel],
+        "home" => &[Controls, Panel, Touchscreen],
         "display" => &[Panel, Power, External],
         "performance" => &[Controls, Panel, Power],
         "charge" => &[Controls, Power, Charge],
         "keyboard" => &[Machine, Controls],
+        "fn" | "hotkeys" => &[Controls],
         "cooling" => &[Controls],
         "gpu" => &[Controls, Graphics],
-        "system" => &[System],
+        "system" => &[System, Touchscreen],
         "awake" => &[Lid],
         "audio" => &[Audio],
         _ => &[],
@@ -90,10 +91,13 @@ pub(super) fn polls(page: &str) -> bool {
 
 impl Refresh {
     pub(super) fn ready(&self, page: &str) -> bool {
-        page == "home"
-            || settings(page)
+        match page {
+            "home" | "fn" | "hotkeys" => true,
+            "system" => self.loaded(System),
+            _ => settings(page)
                 .iter()
-                .all(|&probe| probe == External || self.loaded(probe))
+                .all(|&probe| probe == External || self.loaded(probe)),
+        }
     }
 
     pub(super) fn loaded(&self, probe: Probe) -> bool {
@@ -129,7 +133,7 @@ impl Refresh {
         for (probe, feed) in &mut self.feeds {
             if matches!(
                 probe,
-                Controls | Panel | Power | Graphics | System | Charge | Audio | Lid
+                Controls | Panel | Power | Graphics | System | Touchscreen | Charge | Audio | Lid
             ) {
                 feed.invalidate();
                 feed.last = None;

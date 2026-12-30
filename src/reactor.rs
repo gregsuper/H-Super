@@ -245,6 +245,7 @@ pub fn build_diagnostics() -> String {
     s.battery_watts = crate::native::wmi::query_battery_watts();
     s.battery_health = win32::read_battery_health();
     s.read_control_settings();
+    s.keyboard.idle_seconds = keyboard_light::get_idle_timeout();
     s.performance.windows_mode = win32::get_power_overlay_mode().map(str::to_string);
     let mut out = String::new();
     out.push_str(&format!(
@@ -277,7 +278,7 @@ pub fn build_diagnostics() -> String {
         s.charge.current, s.charge.chosen, s.charge.once
     ));
     out.push_str(&format!(
-        "Keyboard: current={:?} idle={}s\n",
+        "Keyboard: current={:?} idle_seconds={:?}\n",
         s.keyboard.current, s.keyboard.idle_seconds
     ));
     out.push_str(&format!(

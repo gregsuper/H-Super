@@ -286,11 +286,14 @@ fn apply_mode_internal(mode: &str, source: LightChangeSource) -> Result<(), Stri
     }
 }
 
-pub fn get_idle_timeout() -> u16 {
-    registry::read_hkcu_dword(H_SUPER_KEY, "Light.IdleSeconds")
-        .and_then(|v| u16::try_from(v).ok())
-        .filter(|v| IDLE_CHOICES.contains(v))
-        .unwrap_or(0)
+pub fn get_idle_timeout() -> Option<u16> {
+    bios::try_run(bios::command(GROUP, 0x12, &[]))
+        .and_then(|reply| bios::word(&reply, 1))
+        .or_else(|| {
+            registry::read_hkcu_dword(H_SUPER_KEY, "Light.IdleSeconds")?
+                .try_into()
+                .ok()
+        })
 }
 
 pub fn apply_idle_timeout(seconds: u16) -> Result<(), String> {
@@ -300,8 +303,7 @@ pub fn apply_idle_timeout(seconds: u16) -> Result<(), String> {
     let lo = (seconds & 0xFF) as u8;
     let hi = (seconds >> 8) as u8;
     bios::run(bios::command(GROUP, SET_TIMEOUT, &[lo, hi])).map_err(|e| e.to_string())?;
-    let _ = registry::write_hkcu_dword(H_SUPER_KEY, "Light.IdleSeconds", Some(seconds as u32));
-    Ok(())
+    registry::write_hkcu_dword(H_SUPER_KEY, "Light.IdleSeconds", Some(seconds as u32))
 }
 
 // ---- Smart Keyboard Backlight (Win+L lock & low battery < 20%) ----

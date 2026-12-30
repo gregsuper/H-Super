@@ -21,7 +21,7 @@ impl MainWindow {
             }
             MainMsg::KbTimeout(val) => {
                 if let Ok(secs) = val.parse::<u16>() {
-                    self.snap.keyboard.idle_seconds = secs;
+                    self.snap.keyboard.idle_seconds = Some(secs);
                 }
                 self.run_priv_async(Probe::Controls, "keyboard-light-timeout", val, ctx);
             }
@@ -56,7 +56,7 @@ impl MainWindow {
                 });
             }
             MainMsg::FnMode(val) => {
-                self.snap.hotkeys.fn_mode = Some(val.to_string());
+                self.snap.keyboard.fn_mode = Some(val.to_string());
                 self.run_priv_async(Probe::Controls, "fn-mode", val, ctx);
             }
             MainMsg::WinLockMode(mode) => {
@@ -396,35 +396,35 @@ impl MainWindow {
             choice_row(
                 &t("Stay on"),
                 None,
-                kb.idle_seconds == 0,
+                kb.idle_seconds == Some(0),
                 c,
                 ctx.message(MainMsg::KbTimeout("0")),
             ),
             choice_row(
                 &t("After 15 s"),
                 None,
-                kb.idle_seconds == 15,
+                kb.idle_seconds == Some(15),
                 c,
                 ctx.message(MainMsg::KbTimeout("15")),
             ),
             choice_row(
                 &t("After 30 s"),
                 None,
-                kb.idle_seconds == 30,
+                kb.idle_seconds == Some(30),
                 c,
                 ctx.message(MainMsg::KbTimeout("30")),
             ),
             choice_row(
                 &t("After 1 min"),
                 None,
-                kb.idle_seconds == 60,
+                kb.idle_seconds == Some(60),
                 c,
                 ctx.message(MainMsg::KbTimeout("60")),
             ),
             choice_row(
                 &t("After 5 min"),
                 None,
-                kb.idle_seconds == 300,
+                kb.idle_seconds == Some(300),
                 c,
                 ctx.message(MainMsg::KbTimeout("300")),
             ),
@@ -519,7 +519,7 @@ impl MainWindow {
 
     pub(super) fn render_hotkeys(&self, ctx: &mut ViewContext<Self>, c: UiColors) -> Vec<View> {
         let hk = &self.snap.hotkeys;
-        let fn_cur = hk.fn_mode.as_deref();
+        let fn_cur = self.snap.keyboard.fn_mode.as_deref();
         let mut out = vec![
             section_title(&t("Fn lock")),
             grouped_card_with_dividers(
@@ -529,7 +529,7 @@ impl MainWindow {
                         Some(&t(
                             "F1-F12 work as F-keys. Hold Fn for volume, brightness and so on.",
                         )),
-                        fn_cur == Some("Standard") || fn_cur.is_none(),
+                        fn_cur == Some("Standard"),
                         c,
                         ctx.message(MainMsg::FnMode("Standard")),
                     ),

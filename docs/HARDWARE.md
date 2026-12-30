@@ -23,9 +23,11 @@ The manufacturer's BIOS interface is the WMI method `OemWMIMethod.OemWMIfun` in 
 | Custom fan curve support | `0x02` | `0x19` | — | `byte 1`: non-zero if custom curve is supported |
 | Full-speed fan / Dust clean | `0x02` | `0x02` | subcommand (`0x2D <0\|1>` for dust clean) | — |
 | Touchpad toggle | `0x02` | `0x10` | `0` off, `1` on | — (falls back to HID PnP if BIOS refuses) |
-| Fn lock | `0x04` | `0x07` | `1` standard F-keys, `2` media keys | — |
+| Fn lock, read | `0x04` | `0x06` | — | byte 1: `1` standard F-keys, `2` media keys |
+| Fn lock, write | `0x04` | `0x07` | `1` standard F-keys, `2` media keys | — |
 | Microphone LED | `0x04` | `0x0B` | `0` off, `1` on | — |
-| Keyboard idle timeout | `0x06` | `0x11` | seconds (16-bit LE; `0` = stay on) | — |
+| Keyboard idle timeout, read | `0x06` | `0x12` | — | bytes 1–2: seconds (16-bit LE) |
+| Keyboard idle timeout, write | `0x06` | `0x11` | seconds (16-bit LE; `0` = stay on) | — |
 | Keyboard mode, read | `0x06` | `0x13` | — | `byte 1`: mode (`0x02` off, `0x03` dim, `0x04` bright, `0x10` auto; `0x00` = unsupported) |
 | Keyboard mode, write | `0x06` | `0x14` | mode code | — |
 | Keyboard Auto level | `0x06` | `0x15` | `0–100 %` | — |

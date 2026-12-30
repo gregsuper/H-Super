@@ -1,4 +1,4 @@
-use crate::features::{charge_limit, cooling, devices, display, power_tuning, touchpad};
+use crate::features::{charge_limit, cooling, display, power_tuning, touchpad};
 use crate::hardware::privileged;
 use crate::i18n::t;
 use crate::maintenance::autostart;
@@ -129,7 +129,8 @@ pub fn tray_setting(key: &str) -> Result<(), String> {
             Ok(())
         }
         "touch_toggle" => {
-            let off = devices::is_touchscreen_disabled().unwrap_or(false);
+            let off =
+                !crate::features::touchscreen::enabled().ok_or("Touchscreen device not found.")?;
             privileged("touchscreen-off", if off { "false" } else { "true" })
         }
         "tp_soft" => touchpad::set_vibration("Soft"),

@@ -23,7 +23,8 @@ pub struct KeyboardState {
     pub current: Option<String>,
     pub chosen: Option<String>,
     pub auto_supported: bool,
-    pub idle_seconds: u16,
+    pub idle_seconds: Option<u16>,
+    pub fn_mode: Option<String>,
     pub schedule_enabled: bool,
     pub schedule_start_hour: u32,
     pub schedule_end_hour: u32,
@@ -35,7 +36,6 @@ pub struct KeyboardState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HotkeysState {
-    pub fn_mode: Option<String>,
     pub f10_action: String,
     pub f10_command: Option<String>,
     pub f11_action: String,
@@ -119,8 +119,7 @@ pub struct AppSnapshot {
     pub sound: SoundState,
     pub camera_off: bool,
     pub mic_muted: Option<bool>,
-    pub touchscreen_supported: bool,
-    pub touchscreen_off: bool,
+    pub touchscreen_enabled: Option<bool>,
     pub touchpad_enabled: bool,
     pub touchpad_disable_with_mouse: bool,
     pub wifi_enabled: Option<bool>,
@@ -232,8 +231,7 @@ impl AppSnapshot {
             sound: Default::default(),
             camera_off: false,
             mic_muted: None,
-            touchscreen_supported: devices::is_touchscreen_supported(),
-            touchscreen_off: false,
+            touchscreen_enabled: None,
             touchpad_enabled: false,
             touchpad_disable_with_mouse: false,
             wifi_enabled: None,
@@ -284,7 +282,6 @@ impl AppSnapshot {
         self.sound.spatial_supported = devices::is_spatial_audio_supported();
         self.sound.spatial_audio = devices::is_spatial_audio();
         self.camera_off = devices::is_camera_off();
-        self.touchscreen_off = devices::is_touchscreen_disabled().unwrap_or(false);
         self.touchpad_disable_with_mouse = devices::is_touchpad_disable_with_mouse();
         self.vbs_enabled = devices::is_vbs_enabled();
         self.osd_enabled = crate::ui::osd_window::is_osd_enabled();
@@ -305,7 +302,8 @@ impl AppSnapshot {
             chosen: registry::read_hkcu_string(H_SUPER_KEY, "Light.Chosen"),
             auto_supported: registry::read_hkcu_flag(H_SUPER_KEY, "Light.AutoSupported")
                 .unwrap_or(true),
-            idle_seconds: keyboard_light::get_idle_timeout(),
+            idle_seconds: self.keyboard.idle_seconds,
+            fn_mode: self.keyboard.fn_mode.take(),
             schedule_enabled: registry::read_hkcu_flag(H_SUPER_KEY, "Light.ScheduleEnabled")
                 .unwrap_or(false),
             schedule_start_hour: registry::read_hkcu_dword(H_SUPER_KEY, "Light.ScheduleStartHour")
@@ -345,7 +343,6 @@ impl AppSnapshot {
 
 pub fn read_hotkeys() -> HotkeysState {
     HotkeysState {
-        fn_mode: registry::read_hkcu_string(H_SUPER_KEY, "Keys.FnMode"),
         f10_action: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F10")
             .unwrap_or_else(|| "HSuper".to_string()),
         f10_command: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F10Command"),
@@ -425,7 +422,8 @@ mod tests {
                 current: Some("Dim".into()),
                 chosen: Some("Dim".into()),
                 auto_supported: true,
-                idle_seconds: 30,
+                idle_seconds: Some(30),
+                fn_mode: Some("Standard".into()),
                 schedule_enabled: false,
                 schedule_start_hour: 19,
                 schedule_end_hour: 7,
@@ -434,7 +432,6 @@ mod tests {
                 off_on_low_battery: false,
             },
             hotkeys: HotkeysState {
-                fn_mode: Some("Function".into()),
                 f10_action: "HSuper".into(),
                 f10_command: None,
                 f11_action: "ClipboardSidebar".into(),
@@ -495,8 +492,7 @@ mod tests {
             },
             camera_off: false,
             mic_muted: Some(false),
-            touchscreen_supported: false,
-            touchscreen_off: false,
+            touchscreen_enabled: None,
             touchpad_enabled: true,
             touchpad_disable_with_mouse: false,
             wifi_enabled: Some(true),

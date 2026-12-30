@@ -240,7 +240,7 @@ fn collect_entries() -> Vec<TrayEntry> {
     let chg_once = registry::read_hkcu_flag(registry::H_SUPER_KEY, "Charge.Once").unwrap_or(false);
     let kb_cur = registry::read_hkcu_string(registry::H_SUPER_KEY, "Light.Current");
     let kb_idle = keyboard_light::get_idle_timeout();
-    let fn_cur = registry::read_hkcu_string(registry::H_SUPER_KEY, "Keys.FnMode");
+    let fn_cur = crate::features::fn_lock::read_mode();
     let perf_cur = performance_mode::current_stored_state();
     let win_perf = win32::get_power_overlay_mode();
     let disp_state = display::read_state();
@@ -541,11 +541,11 @@ fn collect_entries() -> Vec<TrayEntry> {
         }
         kb_items.extend([
             TrayEntry::Separator("sep_kb_idle"),
-            item("kb_idle_0", t("Stay on"), kb_idle == 0),
-            item("kb_idle_15", t("After 15 s"), kb_idle == 15),
-            item("kb_idle_30", t("After 30 s"), kb_idle == 30),
-            item("kb_idle_60", t("After 1 min"), kb_idle == 60),
-            item("kb_idle_300", t("After 5 min"), kb_idle == 300),
+            item("kb_idle_0", t("Stay on"), kb_idle == Some(0)),
+            item("kb_idle_15", t("After 15 s"), kb_idle == Some(15)),
+            item("kb_idle_30", t("After 30 s"), kb_idle == Some(30)),
+            item("kb_idle_60", t("After 1 min"), kb_idle == Some(60)),
+            item("kb_idle_300", t("After 5 min"), kb_idle == Some(300)),
         ]);
         push_placed(
             "keyboard",
@@ -569,7 +569,7 @@ fn collect_entries() -> Vec<TrayEntry> {
                     item(
                         "fn_std",
                         t("Standard F-keys (F5 = reload)"),
-                        fn_cur.as_deref() != Some("Media"),
+                        fn_cur.as_deref() == Some("Standard"),
                     ),
                     item(
                         "fn_media",
@@ -601,8 +601,9 @@ fn collect_entries() -> Vec<TrayEntry> {
         );
     }
 
-    if devices::is_touchscreen_supported() && is_item_visible("touchscreen") {
-        let on = !devices::is_touchscreen_disabled().unwrap_or(false);
+    if let Some(on) =
+        crate::features::touchscreen::enabled().filter(|_| is_item_visible("touchscreen"))
+    {
         push_placed(
             "touchscreen",
             item("touch_toggle", t("Touchscreen"), on),

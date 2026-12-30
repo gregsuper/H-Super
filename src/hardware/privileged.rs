@@ -87,11 +87,6 @@ fn persist_user_state(name: &str, value: &str) {
                 }
             }
         }
-        "touchscreen-off" => {
-            if let Ok(off) = parse_bool(value) {
-                let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Touchscreen.Off", Some(off));
-            }
-        }
         "camera-off" => {
             if let Ok(off) = parse_bool(value) {
                 let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Camera.Off", Some(off));
@@ -157,7 +152,7 @@ pub fn run_local(name: &str, value: &str) -> Result<(), String> {
         "performance-mode" => performance_mode::set_state(value),
         "camera-off" => devices::set_camera_off(parse_bool(value)?),
         "spatial-audio" => devices::set_spatial_audio(parse_bool(value)?),
-        "touchscreen-off" => devices::set_touchscreen_disabled(parse_bool(value)?),
+        "touchscreen-off" => crate::features::touchscreen::set_disabled(parse_bool(value)?),
         "startup-enabled" => crate::maintenance::autostart::set_enabled(parse_bool(value)?),
         "gpu-bios-mode" => devices::set_gpu_bios_mode(value),
         "gpu-mode" => crate::features::gpu_mux::apply_mode(value).map(|_| ()),
